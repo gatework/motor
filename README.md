@@ -35,6 +35,7 @@ YAML file (`-c config.yml`) or a `MOTOR_*` variable (`http.addr` →
 ```sh
 make check                                         # the delivery gate
 MOTOR_TEST_DATABASE_URL=postgres://… go test ./... # include PostgreSQL integration tests
+MOTOR_TEST_REDIS_ADDR=localhost:6379 …              # also run the HTTP end-to-end tests (flushes Redis DB 15)
 ```
 
 Read `AGENTS.md` and `docs/conventions.md` before changing code.

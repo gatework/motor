@@ -29,6 +29,14 @@ const EnvURL = "MOTOR_TEST_DATABASE_URL"
 // test ends.
 func New(tb testing.TB) *gorm.DB {
 	tb.Helper()
+	db, _ := NewWithURL(tb)
+	return db
+}
+
+// NewWithURL is New that also returns a connection URL for the schema, for
+// tests that open their own connections.
+func NewWithURL(tb testing.TB) (*gorm.DB, string) {
+	tb.Helper()
 	base := os.Getenv(EnvURL)
 	if base == "" {
 		tb.Skip(EnvURL + " is not set")
@@ -47,7 +55,8 @@ func New(tb testing.TB) *gorm.DB {
 		}
 	})
 
-	db := open(tb, withSearchPath(tb, base, schema))
+	url := withSearchPath(tb, base, schema)
+	db := open(tb, url)
 	tb.Cleanup(func() {
 		if err := database.Close(db); err != nil {
 			tb.Errorf("close test handle: %v", err)
@@ -60,7 +69,7 @@ func New(tb testing.TB) *gorm.DB {
 	if _, err := m.Up(tb.Context()); err != nil {
 		tb.Fatalf("migrate: %v", err)
 	}
-	return db
+	return db, url
 }
 
 func open(tb testing.TB, dsn string) *gorm.DB {
