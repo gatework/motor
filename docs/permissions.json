@@ -1,0 +1,519 @@
+[
+  {
+    "key": "*",
+    "name": "全部权限"
+  },
+  {
+    "key": "system",
+    "name": "系统管理"
+  },
+  {
+    "key": "system:user",
+    "parent": "system",
+    "name": "用户管理"
+  },
+  {
+    "key": "system:user:list",
+    "parent": "system:user",
+    "name": "查看"
+  },
+  {
+    "key": "system:user:query",
+    "parent": "system:user",
+    "name": "详情"
+  },
+  {
+    "key": "system:user:create",
+    "parent": "system:user",
+    "name": "新增"
+  },
+  {
+    "key": "system:user:edit",
+    "parent": "system:user",
+    "name": "修改"
+  },
+  {
+    "key": "system:user:remove",
+    "parent": "system:user",
+    "name": "删除"
+  },
+  {
+    "key": "system:user:reset",
+    "parent": "system:user",
+    "name": "重置密码"
+  },
+  {
+    "key": "system:role",
+    "parent": "system",
+    "name": "角色管理"
+  },
+  {
+    "key": "system:role:list",
+    "parent": "system:role",
+    "name": "查看"
+  },
+  {
+    "key": "system:role:query",
+    "parent": "system:role",
+    "name": "详情"
+  },
+  {
+    "key": "system:role:create",
+    "parent": "system:role",
+    "name": "新增"
+  },
+  {
+    "key": "system:role:edit",
+    "parent": "system:role",
+    "name": "修改"
+  },
+  {
+    "key": "system:role:remove",
+    "parent": "system:role",
+    "name": "删除"
+  },
+  {
+    "key": "system:department",
+    "parent": "system",
+    "name": "部门管理"
+  },
+  {
+    "key": "system:department:list",
+    "parent": "system:department",
+    "name": "查看"
+  },
+  {
+    "key": "system:department:create",
+    "parent": "system:department",
+    "name": "新增"
+  },
+  {
+    "key": "system:department:edit",
+    "parent": "system:department",
+    "name": "修改"
+  },
+  {
+    "key": "system:department:remove",
+    "parent": "system:department",
+    "name": "删除"
+  },
+  {
+    "key": "system:post",
+    "parent": "system",
+    "name": "岗位管理"
+  },
+  {
+    "key": "system:post:list",
+    "parent": "system:post",
+    "name": "查看"
+  },
+  {
+    "key": "system:post:create",
+    "parent": "system:post",
+    "name": "新增"
+  },
+  {
+    "key": "system:post:edit",
+    "parent": "system:post",
+    "name": "修改"
+  },
+  {
+    "key": "system:post:remove",
+    "parent": "system:post",
+    "name": "删除"
+  },
+  {
+    "key": "system:permission",
+    "parent": "system",
+    "name": "权限树"
+  },
+  {
+    "key": "system:permission:list",
+    "parent": "system:permission",
+    "name": "查看"
+  },
+  {
+    "key": "system:dictionary",
+    "parent": "system",
+    "name": "字典管理"
+  },
+  {
+    "key": "system:dictionary:list",
+    "parent": "system:dictionary",
+    "name": "查看"
+  },
+  {
+    "key": "system:dictionary:create",
+    "parent": "system:dictionary",
+    "name": "新增"
+  },
+  {
+    "key": "system:dictionary:edit",
+    "parent": "system:dictionary",
+    "name": "修改"
+  },
+  {
+    "key": "system:dictionary:remove",
+    "parent": "system:dictionary",
+    "name": "删除"
+  },
+  {
+    "key": "system:setting",
+    "parent": "system",
+    "name": "参数设置"
+  },
+  {
+    "key": "system:setting:list",
+    "parent": "system:setting",
+    "name": "查看"
+  },
+  {
+    "key": "system:setting:edit",
+    "parent": "system:setting",
+    "name": "修改"
+  },
+  {
+    "key": "system:audit",
+    "parent": "system",
+    "name": "审计日志"
+  },
+  {
+    "key": "system:audit:list",
+    "parent": "system:audit",
+    "name": "查看"
+  },
+  {
+    "key": "system:audit:remove",
+    "parent": "system:audit",
+    "name": "清理"
+  },
+  {
+    "key": "system:host",
+    "parent": "system",
+    "name": "服务监控"
+  },
+  {
+    "key": "system:host:view",
+    "parent": "system:host",
+    "name": "查看"
+  },
+  {
+    "key": "system:route",
+    "parent": "system",
+    "name": "接口目录"
+  },
+  {
+    "key": "system:route:list",
+    "parent": "system:route",
+    "name": "查看"
+  },
+  {
+    "key": "system:job",
+    "parent": "system",
+    "name": "定时任务"
+  },
+  {
+    "key": "system:job:list",
+    "parent": "system:job",
+    "name": "查看"
+  },
+  {
+    "key": "system:job:query",
+    "parent": "system:job",
+    "name": "详情"
+  },
+  {
+    "key": "system:job:create",
+    "parent": "system:job",
+    "name": "新增"
+  },
+  {
+    "key": "system:job:edit",
+    "parent": "system:job",
+    "name": "修改"
+  },
+  {
+    "key": "system:job:remove",
+    "parent": "system:job",
+    "name": "删除"
+  },
+  {
+    "key": "system:job:run",
+    "parent": "system:job",
+    "name": "立即执行"
+  },
+  {
+    "key": "network",
+    "name": "网络运维"
+  },
+  {
+    "key": "network:device",
+    "parent": "network",
+    "name": "设备台账"
+  },
+  {
+    "key": "network:device:list",
+    "parent": "network:device",
+    "name": "查看"
+  },
+  {
+    "key": "network:device:query",
+    "parent": "network:device",
+    "name": "详情"
+  },
+  {
+    "key": "network:device:edit",
+    "parent": "network:device",
+    "name": "修改"
+  },
+  {
+    "key": "network:device:sync",
+    "parent": "network:device",
+    "name": "同步"
+  },
+  {
+    "key": "network:device:export",
+    "parent": "network:device",
+    "name": "导出"
+  },
+  {
+    "key": "network:device:connection",
+    "parent": "network:device",
+    "name": "连接设置"
+  },
+  {
+    "key": "network:device-group",
+    "parent": "network",
+    "name": "设备分组"
+  },
+  {
+    "key": "network:device-group:list",
+    "parent": "network:device-group",
+    "name": "查看"
+  },
+  {
+    "key": "network:device-group:create",
+    "parent": "network:device-group",
+    "name": "新增"
+  },
+  {
+    "key": "network:device-group:edit",
+    "parent": "network:device-group",
+    "name": "修改"
+  },
+  {
+    "key": "network:device-group:remove",
+    "parent": "network:device-group",
+    "name": "删除"
+  },
+  {
+    "key": "network:circuit",
+    "parent": "network",
+    "name": "专线管理"
+  },
+  {
+    "key": "network:circuit:list",
+    "parent": "network:circuit",
+    "name": "查看"
+  },
+  {
+    "key": "network:circuit:query",
+    "parent": "network:circuit",
+    "name": "详情"
+  },
+  {
+    "key": "network:circuit:create",
+    "parent": "network:circuit",
+    "name": "新增"
+  },
+  {
+    "key": "network:circuit:edit",
+    "parent": "network:circuit",
+    "name": "修改"
+  },
+  {
+    "key": "network:circuit:remove",
+    "parent": "network:circuit",
+    "name": "删除"
+  },
+  {
+    "key": "network:circuit:export",
+    "parent": "network:circuit",
+    "name": "导出"
+  },
+  {
+    "key": "network:circuit:traffic",
+    "parent": "network:circuit",
+    "name": "流量"
+  },
+  {
+    "key": "network:lease",
+    "parent": "network",
+    "name": "设备租约"
+  },
+  {
+    "key": "network:lease:list",
+    "parent": "network:lease",
+    "name": "查看"
+  },
+  {
+    "key": "network:lease:release",
+    "parent": "network:lease",
+    "name": "解除隔离"
+  },
+  {
+    "key": "network:diagnostic",
+    "parent": "network",
+    "name": "网络诊断"
+  },
+  {
+    "key": "network:diagnostic:run",
+    "parent": "network:diagnostic",
+    "name": "执行"
+  },
+  {
+    "key": "network:deploy",
+    "parent": "network",
+    "name": "配置下发"
+  },
+  {
+    "key": "network:deploy:list",
+    "parent": "network:deploy",
+    "name": "查看"
+  },
+  {
+    "key": "network:deploy:query",
+    "parent": "network:deploy",
+    "name": "详情"
+  },
+  {
+    "key": "network:deploy:create",
+    "parent": "network:deploy",
+    "name": "新增"
+  },
+  {
+    "key": "network:deploy:edit",
+    "parent": "network:deploy",
+    "name": "修改"
+  },
+  {
+    "key": "network:deploy:execute",
+    "parent": "network:deploy",
+    "name": "执行"
+  },
+  {
+    "key": "network:deploy:cancel",
+    "parent": "network:deploy",
+    "name": "取消"
+  },
+  {
+    "key": "network:deploy:retry",
+    "parent": "network:deploy",
+    "name": "重试"
+  },
+  {
+    "key": "network:wireless",
+    "parent": "network",
+    "name": "无线管理"
+  },
+  {
+    "key": "network:wireless:list",
+    "parent": "network:wireless",
+    "name": "查看"
+  },
+  {
+    "key": "network:wireless:query",
+    "parent": "network:wireless",
+    "name": "详情"
+  },
+  {
+    "key": "network:wireless:collect",
+    "parent": "network:wireless",
+    "name": "采集"
+  },
+  {
+    "key": "network:wireless:edit",
+    "parent": "network:wireless",
+    "name": "修改"
+  },
+  {
+    "key": "network:wireless:import",
+    "parent": "network:wireless",
+    "name": "导入"
+  },
+  {
+    "key": "network:wireless:export",
+    "parent": "network:wireless",
+    "name": "导出"
+  },
+  {
+    "key": "network:fabric",
+    "parent": "network",
+    "name": "Fabric 管理"
+  },
+  {
+    "key": "network:fabric:list",
+    "parent": "network:fabric",
+    "name": "查看"
+  },
+  {
+    "key": "network:fabric:query",
+    "parent": "network:fabric",
+    "name": "详情"
+  },
+  {
+    "key": "network:fabric:edit",
+    "parent": "network:fabric",
+    "name": "修改"
+  },
+  {
+    "key": "network:fabric:collect",
+    "parent": "network:fabric",
+    "name": "采集"
+  },
+  {
+    "key": "network:fabric:preview",
+    "parent": "network:fabric",
+    "name": "变更预览"
+  },
+  {
+    "key": "network:fabric:execute",
+    "parent": "network:fabric",
+    "name": "变更执行"
+  },
+  {
+    "key": "network:firewall",
+    "parent": "network",
+    "name": "防火墙"
+  },
+  {
+    "key": "network:firewall:list",
+    "parent": "network:firewall",
+    "name": "查看"
+  },
+  {
+    "key": "network:firewall:query",
+    "parent": "network:firewall",
+    "name": "策略查询"
+  },
+  {
+    "key": "network:firewall:import",
+    "parent": "network:firewall",
+    "name": "导入配置"
+  },
+  {
+    "key": "network:firewall:edit",
+    "parent": "network:firewall",
+    "name": "修改"
+  },
+  {
+    "key": "network:firewall:design",
+    "parent": "network:firewall",
+    "name": "策略设计"
+  },
+  {
+    "key": "network:firewall:collect",
+    "parent": "network:firewall",
+    "name": "采集配置"
+  }
+]
