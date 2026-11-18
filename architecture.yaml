@@ -12,6 +12,7 @@ declared:
   - ./internal/iam
   - ./internal/job
   - ./internal/system
+  - ./internal/wireless
   - ./internal/platform/apperr
   - ./internal/platform/audit
   - ./internal/platform/auth
@@ -63,3 +64,7 @@ rules:
   - name: circuits do not depend on device access
     packages: [./internal/circuit]
     deny: [./internal/access]
+
+  - name: wireless reads inventory and device access only
+    packages: [./internal/wireless]
+    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/firewall, ./internal/fabric, ./internal/app, ./internal/cli]

@@ -44,10 +44,16 @@ github.com/gatework/go-expect v0.6.2 h1:bCWu3jGKdmdu5EZXOAXkdVacBovJzswML4XUQIUq
 github.com/gatework/go-expect v0.6.2/go.mod h1:e5Q30fvoQdKUT4tn+peHByNjiEBMykwjS/OWCk1hPG0=
 github.com/gatework/go-netdisco v0.1.2 h1:jk3ZL7xdWQBbl0xfJrkdXXOgPahIB55r7L70xFlwlC4=
 github.com/gatework/go-netdisco v0.1.2/go.mod h1:ybTnV5LsPLqUNfSVQVxbpf0PnxynFqJNVanF1tVmGwQ=
+github.com/gatework/go-netops v0.4.2 h1:6bvVhaP6Izv9b8+n2twye87/c4UHcnzZFZSxhN68RVU=
+github.com/gatework/go-netops v0.4.2/go.mod h1:kyqqGro8iou+T2zEzGEFz3ZsijKU6I+8/NXnxOW+K4Y=
+github.com/gatework/go-wireless v0.6.2 h1:XPYqHEH52W6s8M6aY0nc9lj0BU80CE4PKJesO2EDAdI=
+github.com/gatework/go-wireless v0.6.2/go.mod h1:kZLSApeb1kbqn5MAeu1G3U2eKax2RjG9S5GbhJlLbc0=
 github.com/gatework/go-zabbix v0.5.0 h1:VY8JNzsqQB8bZ6+SUeAv+jiDvzYiWhH9McDVEv43AIE=
 github.com/gatework/go-zabbix v0.5.0/go.mod h1:PHK1OqImhWuz648t1a2Q5lXH3tJY9VYFamy9cE3C3R8=
 github.com/gatework/net-connector v0.9.3 h1:GV423vNfDnosGNCpSRMANtFVMp4QF5UDPRyQkHoGh9w=
 github.com/gatework/net-connector v0.9.3/go.mod h1:6yz7ZTxt/dPzn5wehUikg8NU+hzKRP8w3a34xbLukTU=
+github.com/gatework/parser v0.2.2 h1:GgS9X6v0B1aRVs1H2OmzPIt5/ciTsOkbhTrxmTfWj5k=
+github.com/gatework/parser v0.2.2/go.mod h1:OsmQl2b6ftdgzG04SUfs0SCA3bPg57BycfzJrMXyjXQ=
 github.com/gin-contrib/sse v1.1.0 h1:n0w2GMuUpWDVp7qSpvze6fAu9iRxJY4Hmj6AmBOU05w=
 github.com/gin-contrib/sse v1.1.0/go.mod h1:hxRZ5gVpWMT7Z0B0gSNYqqsSCNIJMjzvm6fqCz9vjwM=
 github.com/gin-gonic/gin v1.12.0 h1:b3YAbrZtnf8N//yjKeU2+MQsh2mY5htkZidOM7O0wG8=
