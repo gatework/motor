@@ -12,6 +12,12 @@ go run ./cmd/motor seed                # permission tree, admin role, admin acco
 go run ./cmd/motor serve --with-worker # API on :8000 plus the task worker, for development
 ```
 
+With Docker, the workspace's dev compose file runs this repository as the
+`backend-v2` service on port 8001 (`Dockerfile.dev` migrates, seeds and
+serves with the worker). `Dockerfile` builds the production image, whose
+entrypoint is `motor` (default command `serve`). `config.example.yml`
+documents every non-secret setting.
+
 In production run `motor serve` and `motor worker` as separate processes;
 both are stateless and scale horizontally. Every setting can come from a
 YAML file (`-c config.yml`) or a `MOTOR_*` variable (`http.addr` →

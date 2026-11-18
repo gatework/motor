@@ -1,0 +1,47 @@
+# Non-secret settings. Every key can be overridden by an environment
+# variable: http.addr -> MOTOR_HTTP_ADDR. Secrets (database password, JWT
+# secret, MFA key, Netdisco/Zabbix tokens, device passwords) belong in the
+# environment only.
+http:
+  addr: ":8000"
+  trusted_proxies: []
+  upload_dir: data/upload
+database:
+  max_open_conns: 20
+  slow_threshold: 500ms
+auth:
+  token_ttl: 8h
+  captcha_enabled: true
+log:
+  level: info
+  format: json
+worker:
+  concurrency: 20
+  queues: {critical: 6, default: 3, analysis: 2, low: 1}
+shutdown:
+  timeout: 25s
+netdisco:
+  url: ""            # MOTOR_NETDISCO_URL; credentials via MOTOR_NETDISCO_API_KEY or _USERNAME/_PASSWORD
+zabbix:
+  url: ""            # MOTOR_ZABBIX_URL; token via MOTOR_ZABBIX_TOKEN
+device:
+  host_key_policy: strict   # or accept_new
+  known_hosts: /var/lib/motor/known_hosts
+  login_timeout: 30s
+  command_timeout: 60s
+  # Per-profile credential overrides (passwords still from the environment
+  # are preferable; keep this file free of secrets):
+  # profiles:
+  #   huawei: {username: netops}
+deploy:
+  enabled: false
+  target_timeout: 10m
+  max_targets: 100
+  max_script_bytes: 65536
+diagnostic:
+  name: motor
+  public_host: ""
+  server_ports: [5201, 5202, 5203, 5204]
+  max_concurrent: 4
+  rate_limit: 30
+  rate_window: 10m

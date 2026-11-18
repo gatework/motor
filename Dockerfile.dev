@@ -1,0 +1,11 @@
+# Development image: source is mounted; the container builds and runs it.
+FROM golang:1.27.4-bookworm
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       curl iputils-ping mtr-tiny traceroute iperf3 openssh-client inetutils-telnet \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace/motor
+ENV GOTOOLCHAIN=local GOWORK=off
+EXPOSE 8000
+# Migrate and seed (both idempotent), then serve with the worker in-process.
+CMD ["sh", "-ec", "go build -o /tmp/motor ./cmd/motor && /tmp/motor migrate up && /tmp/motor seed && exec /tmp/motor serve --with-worker"]

@@ -36,3 +36,16 @@ func TestLoad_ReportsEveryMissingSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_ExampleFile(t *testing.T) {
+	t.Setenv("MOTOR_DATABASE_URL", "postgres://u:p@db/motor")
+	t.Setenv("MOTOR_REDIS_ADDR", "redis:6379")
+	t.Setenv("MOTOR_AUTH_JWT_SECRET", strings.Repeat("s", 32))
+	c, err := config.Load("../../config.example.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Deploy.Enabled || c.Diagnostic.ServerPorts[0] != 5201 || c.Device.HostKeyPolicy != "strict" {
+		t.Fatalf("Load(example) = %+v", c)
+	}
+}
