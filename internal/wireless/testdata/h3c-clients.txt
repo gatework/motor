@@ -1,0 +1,10 @@
+Total clients: 2
+MAC address : 0200-0000-0101
+IP address: 198.51.100.10
+AP name : AP-LAB
+SSID : Office
+VLAN ID : 120
+MAC address : 0200-0000-0102
+IP address: 198.51.100.11
+AP name : AP-GONE
+SSID : Guest

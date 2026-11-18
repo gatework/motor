@@ -59,3 +59,22 @@ discovered devices automatically.
 **Circuit**:
 A leased line between an A end and a Z end, each bound to a Zabbix host and
 its traffic items.
+
+## Wireless
+
+**Wireless controller**:
+An inventory device of type `wireless_controller` that manages access points.
+motor reads it; it never writes to it.
+_Avoid_: AC (in code), WLC (except in device names)
+
+**Collection**:
+One read-only read of a wireless controller, stored in `wireless_collections`
+and run as the task `wireless:collect` under a device lease. It reports one
+outcome per **dimension** (`access_points`, `radios`, `bsses`, `clients`,
+`lldp`).
+_Avoid_: sync, scan, poll
+
+**Coverage**:
+The latest outcome of one dimension of a controller and when it was last
+complete. Only a complete observation replaces stored facts; analysis treats
+incomplete or stale coverage as unknown, never healthy.

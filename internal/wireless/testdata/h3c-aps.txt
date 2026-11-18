@@ -1,0 +1,25 @@
+Total number of APs : 2
+AP name : AP-LAB
+AP ID : 7
+MAC address : 0200-0000-0007
+IP address : 192.0.2.7
+State : Run
+Radio 1 :
+ Admin state : Up
+ Radio type : 802.11ax 6GHz
+ Channel : 1(auto)
+ Operating bandwidth : 40MHz
+ Channel usage(%) : 0
+ Noise floor : -90 dBm
+AP name : AP-HALL
+AP ID : 8
+MAC address : 0200-0000-0008
+IP address : 192.0.2.8
+State : Idle
+Radio 1 :
+ Admin state : Down
+ Radio type : 802.11ac 5GHz
+ Channel : 36(auto)
+ Operating bandwidth : 80MHz
+ Channel usage(%) : 3
+ Noise floor : -95 dBm

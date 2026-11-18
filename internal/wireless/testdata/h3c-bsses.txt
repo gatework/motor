@@ -1,0 +1,11 @@
+Current BSS number : 2
+AP name : AP-LAB
+Radio ID : 1
+BSSID : 0200-0000-0201
+SSID : Office
+Service VLAN ID : 120
+AP name : AP-HALL
+Radio ID : 1
+BSSID : 0200-0000-0202
+SSID : Guest
+VLAN ID : 121
