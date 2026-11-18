@@ -1,0 +1,6 @@
+/bin/
+/data/
+go.work
+go.work.sum
+.env
+*.local.yml

@@ -1,0 +1,34 @@
+# motor
+
+Backend of motor, a network-operations platform. Go, gin, GORM on
+PostgreSQL, Casbin, asynq on Redis.
+
+## Run
+
+```sh
+cp .env.example .env && $EDITOR .env   # then export it, e.g. `set -a; . ./.env; set +a`
+go run ./cmd/motor migrate up          # apply the schema
+go run ./cmd/motor seed                # permission tree, admin role, admin account (idempotent)
+go run ./cmd/motor serve --with-worker # API on :8000 plus the task worker, for development
+```
+
+In production run `motor serve` and `motor worker` as separate processes;
+both are stateless and scale horizontally. Every setting can come from a
+YAML file (`-c config.yml`) or a `MOTOR_*` variable (`http.addr` →
+`MOTOR_HTTP_ADDR`).
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /healthz` | liveness |
+| `GET /readyz` | database, Redis and schema readiness |
+| `GET /metrics` | Prometheus, bearer `MOTOR_METRICS_TOKEN` |
+| `/api/v1/...` | the API, see `docs/capabilities.md` |
+
+## Develop
+
+```sh
+make check                                         # the delivery gate
+MOTOR_TEST_DATABASE_URL=postgres://… go test ./... # include PostgreSQL integration tests
+```
+
+Read `AGENTS.md` and `docs/conventions.md` before changing code.

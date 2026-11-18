@@ -1,0 +1,148 @@
+# Capability inventory
+
+The legacy backend's HTTP surface (`go-admin/motor-backend`, HEAD `fb79f1a8`)
+and where each capability lives in this repository. Paths are under
+`/api/v1`. **Phase** is the implementation phase from the rewrite plan;
+**Status** is updated as work lands (`todo`, `done`, `dropped`).
+
+Legacy conventions replaced everywhere: mixed path styles become plural
+resources; integer/string `status` mixes become string enums; Casbin path
+rules become permission keys; GET-for-write disappears.
+
+## Session and account (iam) — phase 1/2
+
+| Legacy | New | Permission | Phase | Status |
+|---|---|---|---|---|
+| GET `captcha` | GET `captcha` | public | 1 | done |
+| POST `login` (password+captcha, or MFA challenge) | POST `session` | public | 1 | done (MFA step: phase 2) |
+| POST `logout` | DELETE `session` | authenticated | 1 | done |
+| — (refresh removed in legacy) | POST `session/refresh` | authenticated | 1 | done |
+| GET `getinfo` | GET `me` | authenticated | 1 | done |
+| GET `user/profile` | GET `me/profile` | authenticated | 2 | todo |
+| PUT `user/pwd/set` | PUT `me/password` | authenticated | 2 | todo |
+| POST `user/avatar` | PUT `me/avatar` | authenticated | 2 | todo |
+| GET `account/mfa`, POST `account/mfa/{setup,cancel,enable,disable,regenerate}` | GET `me/mfa`, POST `me/mfa/{setup,cancel,enable,disable,recovery-codes}` | authenticated | 2 | todo |
+| `account/settings`, `account/registration/email`, `account/register`, `account/password/{forgot,reset}`, `account/registration-policy` | — | — | — | dropped |
+
+## System administration (iam, system) — phase 2
+
+| Legacy | New | Permission | Status |
+|---|---|---|---|
+| `sys-user` CRUD, `user/status`, `user/pwd/reset` | `users`, `users/:id`, `PUT users/:id/status`, `PUT users/:id/password` | `system:user:{list,query,create,edit,remove,reset}` | todo |
+| `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id`, `PUT roles/:id/status`, `GET roles/:id/permissions`, `PUT roles/:id/permissions` | `system:role:*` | todo |
+| `roledatascope`, `roleDeptTreeselect/:id` | — | — | dropped (data scope) |
+| `menu` CRUD, `menurole` | `permissions` (tree, read-only seed + labels) | `system:permission:list` | todo |
+| `dept` CRUD, `deptTree` | `departments`, `departments/tree` | `system:department:*` | todo |
+| `post` CRUD | `posts` | `system:post:*` | todo |
+| `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `dictionaries/:id/entries`, `dictionaries/:code/options` | `system:dictionary:*` | todo |
+| `config` CRUD, `configKey/:key`, `set-config`, `app-config` | `settings`, `settings/:key`, `GET public/settings` | `system:setting:*` | todo |
+| `public/uploadFile` | POST `files` (local disk) | authenticated | todo |
+| `sys-api` | `GET routes` (read-only route catalogue) | `system:route:list` | todo |
+| `sys-login-log`, `sys-opera-log`, `operlog/clean` | `audit/logins`, `audit/operations`, `DELETE audit/operations` | `system:audit:{list,remove}` | todo |
+| `server-monitor` | `GET system/host` | `system:host:view` | todo |
+| `health`, `ready`, `metrics` | `GET /healthz`, `GET /readyz`, `GET /metrics` (bearer) | public / token | done |
+
+## Scheduled jobs (job) — phase 2
+
+| Legacy | New | Permission | Status |
+|---|---|---|---|
+| `sysjob` CRUD | `jobs`, `jobs/:id` | `system:job:{list,query,create,edit,remove}` | todo |
+| POST `job/start/:id`, `job/remove/:id` | POST `jobs/:id/enable`, `jobs/:id/disable`, `jobs/:id/run` | `system:job:edit` | todo |
+| WebSocket `/ws/:id/log` tailing a log file | `GET jobs/:id/runs`, `GET job-runs/:id` (output stored per run) | `system:job:query` | todo |
+
+## Inventory (device) — phase 3
+
+| Legacy (`network-device*`) | New | Permission | Status |
+|---|---|---|---|
+| GET list / `:id` / PUT `:id` | `devices`, `devices/:id` | `network:device:{list,query,edit}` | todo |
+| GET `options` | `devices/options` | `network:device:list` | todo |
+| GET `sync-status`, POST `sync` | `GET devices/sync`, `POST devices/sync` (task `device:sync`) | `network:device:sync` | todo |
+| GET `export` | `GET devices/export` (CSV) | `network:device:export` | todo |
+| PUT `assign-group` | `PUT devices/group` | `network:device:edit` | todo |
+| `network-device-group` CRUD | `device-groups`, `device-groups/:id` | `network:device-group:*` | todo |
+
+## Circuits (circuit) — phase 3, reference module
+
+| Legacy (`network-circuit*`) | New | Permission | Status |
+|---|---|---|---|
+| list / `:id` / create / update / delete | `circuits`, `circuits/:id` | `network:circuit:{list,query,create,edit,remove}` | todo |
+| `options`, `export` | `circuits/options`, `circuits/export` | `network:circuit:{list,export}` | todo |
+| `zabbix/hosts`, `zabbix/items` | `zabbix/hosts`, `zabbix/hosts/:hostId/items` | `network:circuit:edit` | todo |
+| `:id/traffic?period=` | `circuits/:id/traffic?period=` | `network:circuit:traffic` | todo |
+
+## Device access (access) — phase 3
+
+| Legacy | New | Permission | Status |
+|---|---|---|---|
+| `network-delivery/devices/:id/connection`, `network-firewall/devices/:id/connection` | `GET/PUT devices/:id/connection` | `network:device:connection` | todo |
+| lease quarantine cleared by SQL | `GET leases`, `POST leases/:deviceId/release` | `network:lease:{list,release}` | todo |
+
+## Diagnostics (diagnostic) — phase 4
+
+| Legacy (`network-diagnostics`) | New | Permission | Status |
+|---|---|---|---|
+| GET `server` | `GET diagnostics/server` | `network:diagnostic:run` | todo |
+| POST `jobs`, GET/DELETE `jobs/:id` | `POST diagnostics`, `GET/DELETE diagnostics/:id` (task `diagnostic:run`) | `network:diagnostic:run` | todo |
+
+## Deploy (deploy, legacy "delivery") — phase 4
+
+| Legacy (`network-delivery`) | New | Permission | Status |
+|---|---|---|---|
+| GET `options`, GET `devices` | `deployments/options`, `deployments/devices` | `network:deploy:list` | todo |
+| `orders` list/create, `orders/:id` get/edit | `deployments`, `deployments/:id` | `network:deploy:{list,query,create,edit}` | todo |
+| `orders/:id/{execute,cancel,retry}` | `deployments/:id/{execute,cancel,retry}` (task `deploy:target`) | `network:deploy:{execute,cancel,retry}` | todo |
+| `orders/:id/targets/:targetId` | `deployments/:id/targets/:targetId` | `network:deploy:query` | todo |
+
+## Firewall (firewall) — phase 5
+
+Legacy prefix `network-firewall`, new prefix `firewalls`. Permission keys
+`network:firewall:{list,query,import,edit,design,collect,connection}`.
+
+| Area | Legacy | Status |
+|---|---|---|
+| Inventory | `devices`, `options`, `domains` (+POST/PUT), `instances` (+POST, `:id`, `settings`, `coverage`) | todo |
+| Collection | `collection-batches` (+POST, `:id`, `:id/cancel`) → task `firewall:collect` | todo |
+| Import | `instances/:id/imports` (+POST), `imports/:id`, `imports/:id/cancel` → task `firewall:import` | todo |
+| Snapshot browse | `instances/:id/snapshots`, `snapshots/:id/objects/:kind[/:objectId[/references]]` | todo |
+| Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id[/cancel]` → task `firewall:analyze` | todo |
+| Design | `drafts` (+`:id`, `:id/reanalyze`) → task `firewall:design` | todo |
+
+## Fabric (fabric) — phase 6
+
+Legacy prefix `network-fabrics`, new prefix `fabrics`. Keys
+`network:fabric:{list,query,edit,collect,preview,execute}`.
+
+| Area | Legacy | Status |
+|---|---|---|
+| Fabrics | list, `:id`, `:id/settings`, `:id/{nodes,segments,vpc-groups,findings,assessments}` | todo |
+| Membership | `rules` (+PUT, `preview`), `members`, `members/:deviceId` | todo |
+| Endpoints | `endpoints` | todo |
+| Collection | `:id/collections` (+POST), `collections/:id` → task `fabric:collect` | todo |
+| Change | `:id/changes` (+POST preview), `:id/change-candidates`, `changes/:id[/execute,/cancel]` → task `fabric:change` | todo |
+
+## Wireless (wireless) — phase 6
+
+Legacy prefix `network-wireless`, new prefix `wireless`. Keys
+`network:wireless:{list,query,collect,edit,import,export}`.
+
+| Area | Legacy | Status |
+|---|---|---|
+| Controllers | `controllers`, `controllers/:id`, `:id/analysis` | todo |
+| Resources | `:id/{access-points,radios,bsses,clients}`, `clients`, `clients/:id`, `access-points/:id` | todo |
+| Metadata | `access-points/:id/management`, `access-points/:id/neighbor`, `imports/{preview,commit}` | todo |
+| Collection | `:id/collections` (+POST, `:id`) → task `wireless:collect` | todo |
+| Export | `:id/exports/:kind` (CSV) | todo |
+| Lookups | `groups`, `switches` | todo |
+
+## Background work
+
+| Legacy worker | New |
+|---|---|
+| inventory sync worker (DB claim) | task `device:sync`, unique per process |
+| delivery runner (DB claim + device lease) | task `deploy:target` on queue `critical` |
+| firewall offline worker, collection worker | tasks `firewall:{import,analyze,design,collect,project}` |
+| fabric worker (schedule + collection + change) | scheduler entries + tasks `fabric:{collect,change}` |
+| wireless worker | task `wireless:collect` |
+| cron scheduler with DB leader lease | asynq scheduler with `PeriodicTaskConfigProvider` over `job` |
+| per-module lease sweeps | periodic task `access:sweep` |
+| Redis-stream audit queue | synchronous insert (operation log) or task `audit:write` |
