@@ -6,6 +6,7 @@ require (
 	github.com/casbin/casbin/v3 v3.8.1
 	github.com/gatework/go-netdisco v0.1.2
 	github.com/gatework/go-netops v0.4.2
+	github.com/gatework/go-vxlan v0.5.1
 	github.com/gatework/go-wireless v0.6.2
 	github.com/gatework/go-zabbix v0.5.0
 	github.com/gatework/net-connector v0.9.3

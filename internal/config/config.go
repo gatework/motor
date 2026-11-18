@@ -30,6 +30,16 @@ type Config struct {
 	Deploy     Deploy     `mapstructure:"deploy"`
 	Diagnostic Diagnostic `mapstructure:"diagnostic"`
 	Wireless   Wireless   `mapstructure:"wireless"`
+	Fabric     Fabric     `mapstructure:"fabric"`
+}
+
+// Fabric configures VXLAN/EVPN fabrics. Executing changes is off unless
+// enabled; previews always work.
+type Fabric struct {
+	ChangesEnabled   bool          `mapstructure:"changes_enabled"`
+	CollectParallel  int           `mapstructure:"collect_parallel"`
+	DeviceTimeout    time.Duration `mapstructure:"device_timeout"`
+	MaxChangeTargets int           `mapstructure:"max_change_targets"`
 }
 
 // Wireless configures read-only wireless controller collection. Zero
@@ -210,56 +220,74 @@ func (c Config) Validate() error {
 // setDefaults declares every key, which also lets AutomaticEnv override
 // keys that the file does not mention.
 func setDefaults(v *viper.Viper) {
-	v.SetDefault("http.addr", ":8000")
-	v.SetDefault("http.read_timeout", 30*time.Second)
-	v.SetDefault("http.write_timeout", 60*time.Second)
-	v.SetDefault("http.trusted_proxies", []string{})
-	v.SetDefault("http.upload_dir", "data/upload")
-	v.SetDefault("http.upload_max_bytes", 32<<20)
-	v.SetDefault("database.url", "")
-	v.SetDefault("database.max_open_conns", 20)
-	v.SetDefault("database.max_idle_conns", 5)
-	v.SetDefault("database.conn_max_lifetime", time.Hour)
-	v.SetDefault("database.slow_threshold", 500*time.Millisecond)
-	v.SetDefault("redis.addr", "")
-	v.SetDefault("redis.password", "")
-	v.SetDefault("redis.db", 0)
-	v.SetDefault("auth.jwt_secret", "")
-	v.SetDefault("auth.token_ttl", 8*time.Hour)
-	v.SetDefault("auth.captcha_enabled", true)
-	v.SetDefault("auth.login_attempts", 20)
-	v.SetDefault("auth.login_window", 5*time.Minute)
-	v.SetDefault("auth.mfa_key", "")
-	v.SetDefault("log.level", "info")
-	v.SetDefault("log.format", "json")
-	v.SetDefault("worker.concurrency", 20)
-	v.SetDefault("worker.queues", map[string]int{"critical": 6, "default": 3, "analysis": 2, "low": 1})
-	v.SetDefault("metrics.token", "")
-	v.SetDefault("shutdown.timeout", 25*time.Second)
-	for _, k := range []string{"netdisco.url", "netdisco.username", "netdisco.password", "netdisco.api_key",
-		"zabbix.url", "zabbix.token", "device.username", "device.password", "device.enable_password",
-		"device.known_hosts"} {
-		v.SetDefault(k, "")
+	for key, value := range defaults() {
+		v.SetDefault(key, value)
 	}
-	v.SetDefault("device.profiles", map[string]any{})
-	v.SetDefault("deploy.enabled", false)
-	v.SetDefault("deploy.target_timeout", 10*time.Minute)
-	v.SetDefault("deploy.max_targets", 100)
-	v.SetDefault("deploy.max_script_bytes", 64<<10)
-	v.SetDefault("wireless.collect_timeout", 15*time.Minute)
-	v.SetDefault("wireless.command_timeout", 3*time.Minute)
-	v.SetDefault("wireless.max_output_bytes", 16<<20)
-	v.SetDefault("wireless.interval", time.Duration(0))
-	v.SetDefault("wireless.stale_after", 36*time.Hour)
-	v.SetDefault("wireless.ap_username", "")
-	v.SetDefault("wireless.ap_password", "")
-	v.SetDefault("diagnostic.name", "motor")
-	v.SetDefault("diagnostic.public_host", "")
-	v.SetDefault("diagnostic.server_ports", []int{5201, 5202, 5203, 5204})
-	v.SetDefault("diagnostic.max_concurrent", 4)
-	v.SetDefault("diagnostic.rate_limit", 30)
-	v.SetDefault("diagnostic.rate_window", 10*time.Minute)
-	v.SetDefault("device.host_key_policy", "strict")
-	v.SetDefault("device.login_timeout", 30*time.Second)
-	v.SetDefault("device.command_timeout", 60*time.Second)
+}
+
+// defaults declares every key with its default value.
+func defaults() map[string]any {
+	return map[string]any{
+		"http.addr":                  ":8000",
+		"http.read_timeout":          30 * time.Second,
+		"http.write_timeout":         60 * time.Second,
+		"http.trusted_proxies":       []string{},
+		"http.upload_dir":            "data/upload",
+		"http.upload_max_bytes":      32 << 20,
+		"database.url":               "",
+		"database.max_open_conns":    20,
+		"database.max_idle_conns":    5,
+		"database.conn_max_lifetime": time.Hour,
+		"database.slow_threshold":    500 * time.Millisecond,
+		"redis.addr":                 "",
+		"redis.password":             "",
+		"redis.db":                   0,
+		"auth.jwt_secret":            "",
+		"auth.token_ttl":             8 * time.Hour,
+		"auth.captcha_enabled":       true,
+		"auth.login_attempts":        20,
+		"auth.login_window":          5 * time.Minute,
+		"auth.mfa_key":               "",
+		"log.level":                  "info",
+		"log.format":                 "json",
+		"worker.concurrency":         20,
+		"worker.queues":              map[string]int{"critical": 6, "default": 3, "analysis": 2, "low": 1},
+		"metrics.token":              "",
+		"shutdown.timeout":           25 * time.Second,
+		"device.profiles":            map[string]any{},
+		"deploy.enabled":             false,
+		"deploy.target_timeout":      10 * time.Minute,
+		"deploy.max_targets":         100,
+		"deploy.max_script_bytes":    64 << 10,
+		"fabric.changes_enabled":     false,
+		"fabric.collect_parallel":    4,
+		"fabric.device_timeout":      5 * time.Minute,
+		"fabric.max_change_targets":  50,
+		"wireless.collect_timeout":   15 * time.Minute,
+		"wireless.command_timeout":   3 * time.Minute,
+		"wireless.max_output_bytes":  16 << 20,
+		"wireless.interval":          time.Duration(0),
+		"wireless.stale_after":       36 * time.Hour,
+		"wireless.ap_username":       "",
+		"wireless.ap_password":       "",
+		"diagnostic.name":            "motor",
+		"diagnostic.public_host":     "",
+		"diagnostic.server_ports":    []int{5201, 5202, 5203, 5204},
+		"diagnostic.max_concurrent":  4,
+		"diagnostic.rate_limit":      30,
+		"diagnostic.rate_window":     10 * time.Minute,
+		"device.host_key_policy":     "strict",
+		"device.login_timeout":       30 * time.Second,
+		"device.command_timeout":     60 * time.Second,
+		"netdisco.url":               "",
+		"netdisco.username":          "",
+		"netdisco.password":          "",
+		"netdisco.api_key":           "",
+		"zabbix.url":                 "",
+		"zabbix.token":               "",
+		"device.username":            "",
+		"device.password":            "",
+		"device.enable_password":     "",
+		"device.known_hosts":         "",
+	}
 }

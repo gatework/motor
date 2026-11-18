@@ -1,0 +1,319 @@
+package fabric
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hibiken/asynq"
+	"gorm.io/gorm"
+
+	"github.com/gatework/motor/internal/platform/database"
+	"github.com/gatework/motor/internal/platform/page"
+	"github.com/gatework/motor/internal/platform/task"
+)
+
+// ChangeInput previews a change: the targets must be listed and all
+// ready. Repeating a request key with the same content returns the change
+// it created.
+type ChangeInput struct {
+	ChangeSpec
+
+	RequestKey string `json:"requestKey" binding:"required,uuid"`
+}
+
+// ChangeDetail is a change with its targets and their receipts.
+type ChangeDetail struct {
+	Change
+
+	Targets []ChangeTargetDetail `json:"targets"`
+}
+
+// ChangeTargetDetail is one target with its receipts.
+type ChangeTargetDetail struct {
+	ChangeTarget
+
+	Receipts []Receipt `json:"receipts"`
+}
+
+// CreateChange records a draft change whose every target is ready, with
+// its immutable plans. Nothing is sent to a device until it is executed.
+func (s *Service) CreateChange(ctx context.Context, actor, fabricID int64, in ChangeInput) (ChangeDetail, error) {
+	if len(in.TargetDeviceIDs) == 0 {
+		return ChangeDetail{}, ErrTargets.WithMessage("必须明确选择目标设备")
+	}
+	hash, err := specHash(fabricID, in.ChangeSpec)
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	var prior Change
+	err = s.db.WithContext(ctx).Take(&prior, "created_by = ? AND request_key = ?", actor, in.RequestKey).Error
+	switch {
+	case err == nil && prior.PayloadHash == hash:
+		return s.Change(ctx, prior.ID)
+	case err == nil:
+		return ChangeDetail{}, ErrKeyReused
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return ChangeDetail{}, fmt.Errorf("fabric: find change request: %w", err)
+	}
+	cands, err := s.plan(ctx, fabricID, in.ChangeSpec)
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	var refused []string
+	for _, c := range cands {
+		if c.group != groupReady {
+			refused = append(refused, fmt.Sprintf("%s(%s)", nameOr(c), c.Reason))
+		}
+	}
+	if len(refused) > 0 {
+		return ChangeDetail{}, ErrTargetsNotReady.WithMessage("以下设备不能执行该变更: " + strings.Join(refused, ", "))
+	}
+	ch := Change{
+		FabricID: fabricID, RequestKey: in.RequestKey, PayloadHash: hash, Kind: in.Kind, VNI: in.VNI,
+		Direction: in.Direction, SourceDeviceID: &in.SourceDeviceID, Status: ChangeDraft, TargetCount: len(cands),
+		Version: 1, CreatedBy: actor, CreatedAt: s.now(), UpdatedAt: s.now(),
+	}
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&ch).Error; err != nil {
+			if database.IsDuplicate(err) {
+				return ErrKeyReused.WithMessage("请求正在处理，请刷新后重试")
+			}
+			return fmt.Errorf("fabric: create change: %w", err)
+		}
+		rows := make([]ChangeTarget, 0, len(cands))
+		for i, c := range cands {
+			p := c.plan
+			rows = append(rows, ChangeTarget{
+				ChangeID: ch.ID, DeviceID: p.device.ID, Position: i + 1, DeviceIP: p.device.IP, DeviceName: p.device.Name,
+				Profile: p.profile, VLAN: p.vlan, Plan: string(p.plan), PlanSHA256: p.planSHA256,
+				ExpectedFingerprint: p.fingerprint, Commands: p.commands, Rollback: p.rollback, Status: ChangeTargetPending,
+			})
+		}
+		if err := tx.Create(&rows).Error; err != nil {
+			return fmt.Errorf("fabric: create change targets: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	return s.Change(ctx, ch.ID)
+}
+
+// Changes returns one page of a fabric's changes, newest first.
+func (s *Service) Changes(ctx context.Context, fabricID int64, q page.Query) (page.Result[Change], error) {
+	if _, err := s.load(ctx, fabricID); err != nil {
+		return page.Result[Change]{}, err
+	}
+	res, err := database.Paginate[Change](s.db.WithContext(ctx).Model(&Change{}).
+		Where("fabric_id = ?", fabricID).Order("id DESC"), q)
+	if err != nil {
+		return page.Result[Change]{}, fmt.Errorf("fabric: changes: %w", err)
+	}
+	return res, nil
+}
+
+// Change returns a change with its targets and receipts.
+func (s *Service) Change(ctx context.Context, id int64) (ChangeDetail, error) {
+	ch, err := s.loadChange(s.db.WithContext(ctx), id)
+	if err != nil {
+		return ChangeDetail{}, err
+	}
+	db := s.db.WithContext(ctx)
+	var targets []ChangeTarget
+	if err := db.Where("change_id = ?", id).Order("position").Find(&targets).Error; err != nil {
+		return ChangeDetail{}, fmt.Errorf("fabric: change targets %d: %w", id, err)
+	}
+	ids := make([]int64, 0, len(targets))
+	for _, t := range targets {
+		ids = append(ids, t.ID)
+	}
+	var receipts []Receipt
+	if len(ids) > 0 {
+		if err := db.Where("target_id IN ?", ids).Order("target_id, step").Find(&receipts).Error; err != nil {
+			return ChangeDetail{}, fmt.Errorf("fabric: change receipts %d: %w", id, err)
+		}
+	}
+	out := ChangeDetail{Change: ch, Targets: make([]ChangeTargetDetail, 0, len(targets))}
+	for _, t := range targets {
+		d := ChangeTargetDetail{ChangeTarget: t, Receipts: []Receipt{}}
+		for _, r := range receipts {
+			if r.TargetID == t.ID {
+				d.Receipts = append(d.Receipts, r)
+			}
+		}
+		out.Targets = append(out.Targets, d)
+	}
+	return out, nil
+}
+
+// ExecuteChange queues a draft change at its version.
+func (s *Service) ExecuteChange(ctx context.Context, actor, id, version int64) error {
+	if !s.cfg.ChangesEnabled {
+		return ErrChangesDisabled
+	}
+	var ch Change
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		cur, err := s.loadChange(tx, id)
+		if err != nil {
+			return err
+		}
+		if cur.Status != ChangeDraft {
+			return ErrChangeNotDraft
+		}
+		res := tx.Model(&Change{}).Where("id = ? AND version = ? AND status = ?", id, version, ChangeDraft).Updates(map[string]any{
+			"status": ChangeQueued, "executed_by": actor, "version": gorm.Expr("version + 1"), "updated_at": s.now(),
+		})
+		if err := database.Affected(res, ErrChangeConflict); err != nil {
+			return err
+		}
+		ch, err = s.loadChange(tx, id)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return s.enqueueChange(ctx, ch)
+}
+
+// CancelChange stops a change. A draft or queued change is cancelled at
+// once; a running one stops before its next target and its task is
+// interrupted, which leaves a target being written uncertain.
+func (s *Service) CancelChange(ctx context.Context, actor, id int64) error {
+	running := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		cur, err := s.loadChange(tx, id)
+		if err != nil {
+			return err
+		}
+		now := s.now()
+		switch cur.Status {
+		case ChangeDraft, ChangeQueued:
+			if err := tx.Model(&ChangeTarget{}).Where("change_id = ? AND status = ?", id, ChangeTargetPending).
+				Updates(map[string]any{"status": ChangeTargetCancelled, "error_code": "cancelled", "finished_at": now}).Error; err != nil {
+				return fmt.Errorf("fabric: cancel change targets %d: %w", id, err)
+			}
+		case ChangeRunning:
+			running = true
+		case ChangeSucceeded, ChangeFailed, ChangeUncertain, ChangeCancelled:
+			return ErrChangeNotCancellable
+		}
+		if err := tx.Model(&Change{}).Where("id = ?", id).Updates(map[string]any{
+			"cancel_requested": true, "executed_by": gorm.Expr("COALESCE(executed_by, ?)", actor),
+			"version": gorm.Expr("version + 1"), "updated_at": now,
+		}).Error; err != nil {
+			return fmt.Errorf("fabric: cancel change %d: %w", id, err)
+		}
+		if running {
+			return nil
+		}
+		return settleChange(tx, id, now)
+	})
+	if err != nil {
+		return err
+	}
+	if running {
+		// The task may have finished in the meantime; that is not an error.
+		_ = s.cancel.CancelProcessing(changeTaskID(id))
+	}
+	return nil
+}
+
+func (s *Service) enqueueChange(ctx context.Context, ch Change) error {
+	b, err := json.Marshal(idPayload{ID: ch.ID})
+	if err != nil {
+		return fmt.Errorf("fabric: encode change: %w", err)
+	}
+	_, err = s.tasks.EnqueueContext(ctx, asynq.NewTask(TypeChange, b),
+		asynq.Queue(task.QueueCritical), asynq.MaxRetry(0), asynq.TaskID(changeTaskID(ch.ID)),
+		asynq.Timeout(s.changeBudget(ch.TargetCount)))
+	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return fmt.Errorf("fabric: enqueue change %d: %w", ch.ID, err)
+	}
+	return nil
+}
+
+// changeBudget is how long a change of n targets may run.
+func (s *Service) changeBudget(n int) time.Duration {
+	return time.Duration(max(n, 1))*(s.cfg.DeviceTimeout+time.Minute) + 5*time.Minute
+}
+
+func (s *Service) loadChange(db *gorm.DB, id int64) (Change, error) {
+	var ch Change
+	err := db.Take(&ch, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Change{}, ErrChangeNotFound
+	}
+	if err != nil {
+		return Change{}, fmt.Errorf("fabric: load change %d: %w", id, err)
+	}
+	return ch, nil
+}
+
+// settleChange recomputes a change's counts and, once no target is
+// pending or running, its final status.
+func settleChange(tx *gorm.DB, id int64, now time.Time) error {
+	var rows []struct {
+		Status ChangeTargetStatus
+		N      int
+	}
+	if err := tx.Model(&ChangeTarget{}).Select("status, count(*) AS n").Where("change_id = ?", id).
+		Group("status").Scan(&rows).Error; err != nil {
+		return fmt.Errorf("fabric: count change targets %d: %w", id, err)
+	}
+	c := map[ChangeTargetStatus]int{}
+	total := 0
+	for _, r := range rows {
+		c[r.Status] = r.N
+		total += r.N
+	}
+	update := map[string]any{
+		"succeeded_count": c[ChangeTargetSucceeded], "failed_count": c[ChangeTargetFailed],
+		"uncertain_count": c[ChangeTargetUncertain], "cancelled_count": c[ChangeTargetCancelled], "updated_at": now,
+	}
+	if c[ChangeTargetPending]+c[ChangeTargetRunning] == 0 && total > 0 {
+		status := ChangeCancelled
+		switch {
+		case c[ChangeTargetUncertain] > 0:
+			status = ChangeUncertain
+		case c[ChangeTargetFailed] > 0:
+			status = ChangeFailed
+		case c[ChangeTargetSucceeded] == total:
+			status = ChangeSucceeded
+		}
+		update["status"], update["finished_at"] = status, now
+	}
+	if err := tx.Model(&Change{}).Where("id = ?", id).Updates(update).Error; err != nil {
+		return fmt.Errorf("fabric: settle change %d: %w", id, err)
+	}
+	return nil
+}
+
+// specHash fingerprints a change request independently of its key.
+func specHash(fabricID int64, spec ChangeSpec) (string, error) {
+	b, err := json.Marshal(struct {
+		FabricID int64
+		Spec     ChangeSpec
+	}{fabricID, spec})
+	if err != nil {
+		return "", fmt.Errorf("fabric: hash change: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func nameOr(c Candidate) string {
+	if c.Name != "" {
+		return c.Name
+	}
+	return strconv.FormatInt(c.DeviceID, 10)
+}
+
+func changeTaskID(id int64) string { return "fabric-change-" + strconv.FormatInt(id, 10) }

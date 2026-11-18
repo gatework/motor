@@ -15,6 +15,7 @@ import (
 	"github.com/gatework/motor/internal/deploy"
 	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/diagnostic"
+	"github.com/gatework/motor/internal/fabric"
 	"github.com/gatework/motor/internal/wireless"
 )
 
@@ -29,6 +30,7 @@ type network struct {
 	diagnostics *diagnostic.Service
 	deployer    *deploy.Runner
 	wireless    *wireless.Runner
+	fabric      *fabric.Runner
 
 	deviceHandler     *device.Handler
 	circuitHandler    *circuit.Handler
@@ -36,6 +38,7 @@ type network struct {
 	diagnosticHandler *diagnostic.Handler
 	deployHandler     *deploy.Handler
 	wirelessHandler   *wireless.Handler
+	fabricHandler     *fabric.Handler
 }
 
 func (a *App) buildNetwork() error {
@@ -75,6 +78,14 @@ func (a *App) buildNetwork() error {
 	})
 	n.wireless = wireless.NewRunner(wsvc, n.connections, n.leases, wireless.ConnectorDialer(), a.log)
 	n.wirelessHandler = wireless.NewHandler(wsvc)
+
+	fc := a.cfg.Fabric
+	fabrics := fabric.NewService(a.db, a.tasks, asynq.NewInspectorFromRedisClient(a.rdb), n.devices, n.connections, fabric.Config{
+		ChangesEnabled: fc.ChangesEnabled, CollectParallel: fc.CollectParallel,
+		DeviceTimeout: fc.DeviceTimeout, MaxChangeTargets: fc.MaxChangeTargets,
+	})
+	n.fabric = fabric.NewRunner(fabrics, n.leases, fabric.ConnectorDialer(), a.log)
+	n.fabricHandler = fabric.NewHandler(fabrics)
 
 	n.deviceHandler = device.NewHandler(n.devices, device.NewGroups(a.db), n.syncer)
 	n.diagnosticHandler = diagnostic.NewHandler(n.diagnostics)

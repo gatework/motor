@@ -6,6 +6,7 @@ import (
 	"github.com/gatework/motor/internal/deploy"
 	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/diagnostic"
+	"github.com/gatework/motor/internal/fabric"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/system"
@@ -27,5 +28,8 @@ func Models() []any {
 		&deploy.Deployment{}, &deploy.Target{}, &deploy.Receipt{}, &deploy.Event{},
 		&wireless.Collection{}, &wireless.Coverage{}, &wireless.AccessPoint{},
 		&wireless.Radio{}, &wireless.BSS{}, &wireless.Client{},
+		&fabric.Fabric{}, &fabric.RuleSet{}, &fabric.Rule{}, &fabric.Member{}, &fabric.Observation{},
+		&fabric.Collection{}, &fabric.CollectionTarget{}, &fabric.Assessment{}, &fabric.Finding{},
+		&fabric.Change{}, &fabric.ChangeTarget{}, &fabric.Receipt{},
 	}
 }
