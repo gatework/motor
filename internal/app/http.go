@@ -51,6 +51,9 @@ func (a *App) Handler() (http.Handler, error) {
 	system.NewHandler(system.NewDictionaries(a.db), a.settings, a.audit, system.NewHost("/"), routeLister(r)).
 		Register(api, authed, a.guard)
 	a.jobs.Register(authed, a.guard)
+	a.net.deviceHandler.Register(authed, a.guard)
+	a.net.accessHandler.Register(authed, a.guard)
+	a.net.circuitHandler.Register(authed, a.guard)
 	return r, nil
 }
 

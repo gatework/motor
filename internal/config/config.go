@@ -24,6 +24,42 @@ type Config struct {
 	Worker   Worker   `mapstructure:"worker"`
 	Metrics  Metrics  `mapstructure:"metrics"`
 	Shutdown Shutdown `mapstructure:"shutdown"`
+	Netdisco Netdisco `mapstructure:"netdisco"`
+	Zabbix   Zabbix   `mapstructure:"zabbix"`
+	Device   Device   `mapstructure:"device"`
+}
+
+// Netdisco locates the inventory source. An empty URL disables sync.
+type Netdisco struct {
+	URL      string `mapstructure:"url"`
+	Username string `mapstructure:"username"`
+	Password string `mapstructure:"password"`
+	APIKey   string `mapstructure:"api_key"`
+}
+
+// Zabbix locates the monitoring API. An empty URL disables traffic.
+type Zabbix struct {
+	URL   string `mapstructure:"url"`
+	Token string `mapstructure:"token"`
+}
+
+// DeviceCredentials sign in to devices.
+type DeviceCredentials struct {
+	Username       string `mapstructure:"username"`
+	Password       string `mapstructure:"password"`
+	EnablePassword string `mapstructure:"enable_password"`
+}
+
+// Device configures how motor reaches network devices. Profiles overrides
+// credentials per connector profile (for example "huawei"), field by field.
+type Device struct {
+	DeviceCredentials `mapstructure:",squash"`
+
+	Profiles       map[string]DeviceCredentials `mapstructure:"profiles"`
+	HostKeyPolicy  string                       `mapstructure:"host_key_policy"`
+	KnownHosts     string                       `mapstructure:"known_hosts"`
+	LoginTimeout   time.Duration                `mapstructure:"login_timeout"`
+	CommandTimeout time.Duration                `mapstructure:"command_timeout"`
 }
 
 // HTTP configures the API server.
@@ -128,6 +164,9 @@ func (c Config) Validate() error {
 	if c.Worker.Concurrency <= 0 {
 		errs = append(errs, errors.New("config: worker.concurrency must be positive"))
 	}
+	if p := c.Device.HostKeyPolicy; p != "strict" && p != "accept_new" {
+		errs = append(errs, errors.New("config: device.host_key_policy must be strict or accept_new"))
+	}
 	if c.Shutdown.Timeout <= 0 {
 		errs = append(errs, errors.New("config: shutdown.timeout must be positive"))
 	}
@@ -163,4 +202,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("worker.queues", map[string]int{"critical": 6, "default": 3, "analysis": 2, "low": 1})
 	v.SetDefault("metrics.token", "")
 	v.SetDefault("shutdown.timeout", 25*time.Second)
+	for _, k := range []string{"netdisco.url", "netdisco.username", "netdisco.password", "netdisco.api_key",
+		"zabbix.url", "zabbix.token", "device.username", "device.password", "device.enable_password",
+		"device.known_hosts"} {
+		v.SetDefault(k, "")
+	}
+	v.SetDefault("device.profiles", map[string]any{})
+	v.SetDefault("device.host_key_policy", "strict")
+	v.SetDefault("device.login_timeout", 30*time.Second)
+	v.SetDefault("device.command_timeout", 60*time.Second)
 }

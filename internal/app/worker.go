@@ -18,6 +18,11 @@ func (a *App) RunWorker(ctx context.Context) error {
 	mux := asynq.NewServeMux()
 	mux.Use(task.Observe(a.log))
 	a.jobRunner.Register(mux)
+	a.net.syncer.Register(mux)
+	a.net.sweeper.Register(mux)
+	if err := a.net.syncer.Recover(ctx); err != nil {
+		return err
+	}
 
 	scheduler, err := asynq.NewPeriodicTaskManager(asynq.PeriodicTaskManagerOpts{
 		RedisUniversalClient:       a.rdb,
@@ -51,5 +56,5 @@ func (a *App) RunWorker(ctx context.Context) error {
 
 // periodicTasks lists the fixed housekeeping schedule other domains need.
 func (a *App) periodicTasks() []*asynq.PeriodicTaskConfig {
-	return nil
+	return []*asynq.PeriodicTaskConfig{a.net.sweeper.Schedule()}
 }

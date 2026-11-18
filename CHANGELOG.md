@@ -20,3 +20,8 @@ All notable changes to this project are documented here. The format follows
   route catalogue.
 - Scheduled jobs (HTTP or builtin) on the asynq periodic task manager, with
   stored run history.
+- Device inventory synchronised from Netdisco with operator-owned fields,
+  name-based classification and marker-based groups; CSV export.
+- Circuits with A/Z ends, Zabbix bindings and traffic; CSV export.
+- Device access: connection profiles inferred from inventory, credentials
+  per profile, device leases with quarantine and the periodic lease sweep.

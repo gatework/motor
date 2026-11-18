@@ -13,7 +13,10 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"github.com/gatework/motor/internal/access"
+	"github.com/gatework/motor/internal/circuit"
 	"github.com/gatework/motor/internal/config"
+	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/platform/auth"
@@ -46,6 +49,8 @@ type App struct {
 	jobs      *job.Handler
 	jobRunner *job.Runner
 	builtins  job.Builtins
+
+	net network
 }
 
 // New opens the database and Redis and builds every service. The caller
@@ -80,6 +85,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *App, err 
 	if err = a.buildIAM(ctx); err != nil {
 		return nil, err
 	}
+	if err = a.buildNetwork(); err != nil {
+		return nil, err
+	}
 	a.jobRunner = job.NewRunner(a.db, a.builtins, a.log)
 	a.jobs = job.NewHandler(job.NewService(a.db, a.tasks, a.builtins), a.jobRunner)
 	return a, nil
@@ -105,6 +113,9 @@ func Catalog() []authz.Permission {
 	catalog = append(catalog, iam.Permissions()...)
 	catalog = append(catalog, system.Permissions()...)
 	catalog = append(catalog, job.Permissions()...)
+	catalog = append(catalog, device.Permissions()...)
+	catalog = append(catalog, circuit.Permissions()...)
+	catalog = append(catalog, access.Permissions()...)
 	return catalog
 }
 

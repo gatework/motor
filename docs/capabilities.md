@@ -49,28 +49,28 @@ rules become permission keys; GET-for-write disappears.
 
 | Legacy (`network-device*`) | New | Permission | Status |
 |---|---|---|---|
-| GET list / `:id` / PUT `:id` | `devices`, `devices/:id` | `network:device:{list,query,edit}` | todo |
-| GET `options` | `devices/options` | `network:device:list` | todo |
-| GET `sync-status`, POST `sync` | `GET devices/sync`, `POST devices/sync` (task `device:sync`) | `network:device:sync` | todo |
-| GET `export` | `GET devices/export` (CSV) | `network:device:export` | todo |
-| PUT `assign-group` | `PUT devices/group` | `network:device:edit` | todo |
-| `network-device-group` CRUD | `device-groups`, `device-groups/:id` | `network:device-group:*` | todo |
+| GET list / `:id` / PUT `:id` | `devices`, `devices/:id` (PUT carries `version`, `groupSource`, `classificationSource`) | `network:device:{list,query,edit}` | done |
+| GET `options` | `devices/options` | `network:device:list` | done |
+| GET `sync-status`, POST `sync` | `GET devices/sync`, `POST devices/sync` (task `device:sync`) | `network:device:{list,sync}` | done |
+| GET `export` | `GET devices/export` (CSV) | `network:device:export` | done |
+| PUT `assign-group` | `PUT devices/group` | `network:device:edit` | done |
+| `network-device-group` CRUD | `device-groups` (tree with counts), `device-groups/:id` | `network:device-group:*` | done |
 
 ## Circuits (circuit) — phase 3, reference module
 
 | Legacy (`network-circuit*`) | New | Permission | Status |
 |---|---|---|---|
-| list / `:id` / create / update / delete | `circuits`, `circuits/:id` | `network:circuit:{list,query,create,edit,remove}` | todo |
-| `options`, `export` | `circuits/options`, `circuits/export` | `network:circuit:{list,export}` | todo |
-| `zabbix/hosts`, `zabbix/items` | `zabbix/hosts`, `zabbix/hosts/:hostId/items` | `network:circuit:edit` | todo |
-| `:id/traffic?period=` | `circuits/:id/traffic?period=` | `network:circuit:traffic` | todo |
+| list / `:id` / create / update / delete | `circuits`, `circuits/:id`, `DELETE circuits/:id?version=` | `network:circuit:{list,query,create,edit,remove}` | done |
+| `options`, `export` | `circuits/options`, `circuits/export` | `network:circuit:{list,export}` | done |
+| `zabbix/hosts`, `zabbix/items` | `zabbix/hosts`, `zabbix/hosts/:hostId/items` | `network:circuit:edit` | done |
+| `:id/traffic?period=` | `circuits/:id/traffic?period=1h|6h|24h|7d` | `network:circuit:traffic` | done |
 
 ## Device access (access) — phase 3
 
 | Legacy | New | Permission | Status |
 |---|---|---|---|
-| `network-delivery/devices/:id/connection`, `network-firewall/devices/:id/connection` | `GET/PUT devices/:id/connection` | `network:device:connection` | todo |
-| lease quarantine cleared by SQL | `GET leases`, `POST leases/:deviceId/release` | `network:lease:{list,release}` | todo |
+| `network-delivery/devices/:id/connection`, `network-firewall/devices/:id/connection` | `GET/PUT devices/:id/connection`, `GET connection-profiles` | `network:device:{query,connection}` | done |
+| lease quarantine cleared by SQL | `GET leases`, `POST leases/:deviceId/release`; periodic task `access:sweep` | `network:lease:{list,release}` | done |
 
 ## Diagnostics (diagnostic) — phase 4
 

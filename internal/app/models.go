@@ -1,6 +1,9 @@
 package app
 
 import (
+	"github.com/gatework/motor/internal/access"
+	"github.com/gatework/motor/internal/circuit"
+	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/system"
@@ -14,5 +17,8 @@ func Models() []any {
 		&iam.Department{}, &iam.Post{}, &iam.UserMFA{}, &iam.RecoveryCode{},
 		&system.Dictionary{}, &system.Entry{}, &system.Setting{}, &system.LoginLog{}, &system.OperationLog{},
 		&job.Job{}, &job.Run{},
+		&device.Device{}, &device.Group{}, &device.SyncState{},
+		&circuit.Circuit{},
+		&access.ConnectionSetting{}, &access.Lease{}, &access.FabricLock{},
 	}
 }

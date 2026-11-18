@@ -1,0 +1,79 @@
+package app
+
+import (
+	"fmt"
+
+	"github.com/gatework/go-zabbix"
+	"github.com/gatework/net-connector/connector"
+
+	"github.com/gatework/motor/internal/access"
+	"github.com/gatework/motor/internal/circuit"
+	"github.com/gatework/motor/internal/config"
+	"github.com/gatework/motor/internal/device"
+)
+
+// network holds the network domains' services and handlers.
+type network struct {
+	devices     *device.Service
+	syncer      *device.Syncer
+	connections *access.Connections
+	leases      *access.Leases
+	sweeper     *access.Sweeper
+
+	deviceHandler  *device.Handler
+	circuitHandler *circuit.Handler
+	accessHandler  *access.Handler
+}
+
+func (a *App) buildNetwork() error {
+	source, err := device.NewNetdisco(device.NetdiscoConfig{
+		URL: a.cfg.Netdisco.URL, Username: a.cfg.Netdisco.Username,
+		Password: a.cfg.Netdisco.Password, APIKey: a.cfg.Netdisco.APIKey,
+	})
+	if err != nil {
+		return fmt.Errorf("app: %w", err)
+	}
+	metrics, err := zabbixMetrics(a.cfg.Zabbix)
+	if err != nil {
+		return err
+	}
+	n := &a.net
+	n.devices = device.NewService(a.db)
+	n.syncer = device.NewSyncer(a.db, a.tasks, source, a.log)
+	n.connections = access.NewConnections(a.db, n.devices, deviceAccess(a.cfg.Device))
+	n.leases = access.NewLeases(a.db)
+	n.sweeper = access.NewSweeper(n.leases, a.log)
+
+	n.deviceHandler = device.NewHandler(n.devices, device.NewGroups(a.db), n.syncer)
+	n.circuitHandler = circuit.NewHandler(circuit.NewService(a.db, metrics))
+	n.accessHandler = access.NewHandler(n.connections, n.leases)
+	return nil
+}
+
+// zabbixMetrics returns nil, which circuit treats as "not configured", when
+// no URL is set.
+func zabbixMetrics(c config.Zabbix) (circuit.Metrics, error) {
+	if c.URL == "" {
+		return nil, nil //nolint:nilnil // no Zabbix is a supported configuration
+	}
+	client, err := zabbix.New(c.URL, zabbix.WithAPIToken(c.Token))
+	if err != nil {
+		return nil, fmt.Errorf("app: zabbix client: %w", err)
+	}
+	return client.Metrics(), nil
+}
+
+func deviceAccess(c config.Device) access.Config {
+	profiles := make(map[string]access.Credentials, len(c.Profiles))
+	for name, p := range c.Profiles {
+		profiles[name] = access.Credentials{Username: p.Username, Password: p.Password, EnablePassword: p.EnablePassword}
+	}
+	return access.Config{
+		Default:        access.Credentials{Username: c.Username, Password: c.Password, EnablePassword: c.EnablePassword},
+		Profiles:       profiles,
+		HostKeyPolicy:  connector.HostKeyPolicy(c.HostKeyPolicy),
+		KnownHosts:     c.KnownHosts,
+		LoginTimeout:   c.LoginTimeout,
+		CommandTimeout: c.CommandTimeout,
+	}
+}
