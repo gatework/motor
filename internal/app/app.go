@@ -16,7 +16,9 @@ import (
 	"github.com/gatework/motor/internal/access"
 	"github.com/gatework/motor/internal/circuit"
 	"github.com/gatework/motor/internal/config"
+	"github.com/gatework/motor/internal/deploy"
 	"github.com/gatework/motor/internal/device"
+	"github.com/gatework/motor/internal/diagnostic"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/platform/auth"
@@ -116,6 +118,8 @@ func Catalog() []authz.Permission {
 	catalog = append(catalog, device.Permissions()...)
 	catalog = append(catalog, circuit.Permissions()...)
 	catalog = append(catalog, access.Permissions()...)
+	catalog = append(catalog, diagnostic.Permissions()...)
+	catalog = append(catalog, deploy.Permissions()...)
 	return catalog
 }
 

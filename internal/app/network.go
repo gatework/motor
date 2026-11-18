@@ -3,13 +3,18 @@ package app
 import (
 	"fmt"
 
+	"github.com/go-redis/redis_rate/v10"
+	"github.com/hibiken/asynq"
+
 	"github.com/gatework/go-zabbix"
 	"github.com/gatework/net-connector/connector"
 
 	"github.com/gatework/motor/internal/access"
 	"github.com/gatework/motor/internal/circuit"
 	"github.com/gatework/motor/internal/config"
+	"github.com/gatework/motor/internal/deploy"
 	"github.com/gatework/motor/internal/device"
+	"github.com/gatework/motor/internal/diagnostic"
 )
 
 // network holds the network domains' services and handlers.
@@ -20,9 +25,14 @@ type network struct {
 	leases      *access.Leases
 	sweeper     *access.Sweeper
 
-	deviceHandler  *device.Handler
-	circuitHandler *circuit.Handler
-	accessHandler  *access.Handler
+	diagnostics *diagnostic.Service
+	deployer    *deploy.Runner
+
+	deviceHandler     *device.Handler
+	circuitHandler    *circuit.Handler
+	accessHandler     *access.Handler
+	diagnosticHandler *diagnostic.Handler
+	deployHandler     *deploy.Handler
 }
 
 func (a *App) buildNetwork() error {
@@ -44,7 +54,20 @@ func (a *App) buildNetwork() error {
 	n.leases = access.NewLeases(a.db)
 	n.sweeper = access.NewSweeper(n.leases, a.log)
 
+	n.diagnostics = diagnostic.NewService(a.db, redis_rate.NewLimiter(a.rdb), diagnostic.Config{
+		Name: a.cfg.Diagnostic.Name, PublicHost: a.cfg.Diagnostic.PublicHost,
+		ServerPorts: a.cfg.Diagnostic.ServerPorts, MaxConcurrent: a.cfg.Diagnostic.MaxConcurrent,
+		RateLimit: a.cfg.Diagnostic.RateLimit, RateWindow: a.cfg.Diagnostic.RateWindow,
+	}, a.log)
+	deployments := deploy.NewService(a.db, a.tasks, asynq.NewInspectorFromRedisClient(a.rdb), n.connections, deploy.Config{
+		Enabled: a.cfg.Deploy.Enabled, TargetTimeout: a.cfg.Deploy.TargetTimeout,
+		MaxTargets: a.cfg.Deploy.MaxTargets, MaxScriptBytes: a.cfg.Deploy.MaxScriptBytes,
+	})
+	n.deployer = deploy.NewRunner(deployments, n.leases, deploy.ConnectorDialer(), a.log)
+
 	n.deviceHandler = device.NewHandler(n.devices, device.NewGroups(a.db), n.syncer)
+	n.diagnosticHandler = diagnostic.NewHandler(n.diagnostics)
+	n.deployHandler = deploy.NewHandler(deployments)
 	n.circuitHandler = circuit.NewHandler(circuit.NewService(a.db, metrics))
 	n.accessHandler = access.NewHandler(n.connections, n.leases)
 	return nil

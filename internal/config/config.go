@@ -16,17 +16,37 @@ import (
 
 // Config is the complete process configuration.
 type Config struct {
-	HTTP     HTTP     `mapstructure:"http"`
-	Database Database `mapstructure:"database"`
-	Redis    Redis    `mapstructure:"redis"`
-	Auth     Auth     `mapstructure:"auth"`
-	Log      Log      `mapstructure:"log"`
-	Worker   Worker   `mapstructure:"worker"`
-	Metrics  Metrics  `mapstructure:"metrics"`
-	Shutdown Shutdown `mapstructure:"shutdown"`
-	Netdisco Netdisco `mapstructure:"netdisco"`
-	Zabbix   Zabbix   `mapstructure:"zabbix"`
-	Device   Device   `mapstructure:"device"`
+	HTTP       HTTP       `mapstructure:"http"`
+	Database   Database   `mapstructure:"database"`
+	Redis      Redis      `mapstructure:"redis"`
+	Auth       Auth       `mapstructure:"auth"`
+	Log        Log        `mapstructure:"log"`
+	Worker     Worker     `mapstructure:"worker"`
+	Metrics    Metrics    `mapstructure:"metrics"`
+	Shutdown   Shutdown   `mapstructure:"shutdown"`
+	Netdisco   Netdisco   `mapstructure:"netdisco"`
+	Zabbix     Zabbix     `mapstructure:"zabbix"`
+	Device     Device     `mapstructure:"device"`
+	Deploy     Deploy     `mapstructure:"deploy"`
+	Diagnostic Diagnostic `mapstructure:"diagnostic"`
+}
+
+// Deploy configures configuration deployment. It is off unless enabled.
+type Deploy struct {
+	Enabled        bool          `mapstructure:"enabled"`
+	TargetTimeout  time.Duration `mapstructure:"target_timeout"`
+	MaxTargets     int           `mapstructure:"max_targets"`
+	MaxScriptBytes int           `mapstructure:"max_script_bytes"`
+}
+
+// Diagnostic configures probes run from the API host.
+type Diagnostic struct {
+	Name          string        `mapstructure:"name"`
+	PublicHost    string        `mapstructure:"public_host"`
+	ServerPorts   []int         `mapstructure:"server_ports"`
+	MaxConcurrent int           `mapstructure:"max_concurrent"`
+	RateLimit     int           `mapstructure:"rate_limit"`
+	RateWindow    time.Duration `mapstructure:"rate_window"`
 }
 
 // Netdisco locates the inventory source. An empty URL disables sync.
@@ -208,6 +228,16 @@ func setDefaults(v *viper.Viper) {
 		v.SetDefault(k, "")
 	}
 	v.SetDefault("device.profiles", map[string]any{})
+	v.SetDefault("deploy.enabled", false)
+	v.SetDefault("deploy.target_timeout", 10*time.Minute)
+	v.SetDefault("deploy.max_targets", 100)
+	v.SetDefault("deploy.max_script_bytes", 64<<10)
+	v.SetDefault("diagnostic.name", "motor")
+	v.SetDefault("diagnostic.public_host", "")
+	v.SetDefault("diagnostic.server_ports", []int{5201, 5202, 5203, 5204})
+	v.SetDefault("diagnostic.max_concurrent", 4)
+	v.SetDefault("diagnostic.rate_limit", 30)
+	v.SetDefault("diagnostic.rate_window", 10*time.Minute)
 	v.SetDefault("device.host_key_policy", "strict")
 	v.SetDefault("device.login_timeout", 30*time.Second)
 	v.SetDefault("device.command_timeout", 60*time.Second)

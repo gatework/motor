@@ -54,6 +54,8 @@ func (a *App) Handler() (http.Handler, error) {
 	a.net.deviceHandler.Register(authed, a.guard)
 	a.net.accessHandler.Register(authed, a.guard)
 	a.net.circuitHandler.Register(authed, a.guard)
+	a.net.diagnosticHandler.Register(authed, a.guard)
+	a.net.deployHandler.Register(authed, a.guard)
 	return r, nil
 }
 
@@ -85,6 +87,9 @@ func (a *App) Serve(ctx context.Context) error {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("app: http shutdown: %w", err)
+	}
+	if err := a.net.diagnostics.Shutdown(shutdownCtx); err != nil {
+		return err
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("app: http server: %w", err)

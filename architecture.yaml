@@ -6,7 +6,9 @@ declared:
   - ./internal/config
   - ./internal/access
   - ./internal/circuit
+  - ./internal/deploy
   - ./internal/device
+  - ./internal/diagnostic
   - ./internal/iam
   - ./internal/job
   - ./internal/system
@@ -28,27 +30,35 @@ declared:
 rules:
   - name: the entrypoint only wires the command line
     packages: [./cmd/...]
-    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access]
+    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
 
   - name: infrastructure never depends on business domains or wiring
     packages: [./internal/platform/...]
-    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access]
+    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
 
   - name: configuration is a leaf
     packages: [./internal/config]
     deny: [./internal/...]
 
   - name: business domains never depend on wiring or commands
-    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access]
+    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
     deny: [./internal/app, ./internal/cli]
 
   - name: platform domains do not reach into each other or into network domains
     packages: [./internal/iam, ./internal/system, ./internal/job]
-    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/device, ./internal/circuit, ./internal/access]
+    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
 
   - name: the inventory is the network kernel and depends on no other network domain
     packages: [./internal/device]
-    deny: [./internal/circuit, ./internal/access]
+    deny: [./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
+
+  - name: device access serves deployments, never the reverse
+    packages: [./internal/access]
+    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic]
+
+  - name: diagnostics touch no device and no other network domain
+    packages: [./internal/diagnostic]
+    deny: [./internal/device, ./internal/access, ./internal/deploy, ./internal/circuit]
 
   - name: circuits do not depend on device access
     packages: [./internal/circuit]

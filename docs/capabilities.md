@@ -76,17 +76,18 @@ rules become permission keys; GET-for-write disappears.
 
 | Legacy (`network-diagnostics`) | New | Permission | Status |
 |---|---|---|---|
-| GET `server` | `GET diagnostics/server` | `network:diagnostic:run` | todo |
-| POST `jobs`, GET/DELETE `jobs/:id` | `POST diagnostics`, `GET/DELETE diagnostics/:id` (task `diagnostic:run`) | `network:diagnostic:run` | todo |
+| GET `server` | `GET diagnostics/server` | `network:diagnostic:run` | done |
+| POST `jobs`, GET/DELETE `jobs/:id` | `POST diagnostics`, `GET/DELETE diagnostics/:id` (state and output in `diagnostic_runs`) | `network:diagnostic:run` | done |
 
 ## Deploy (deploy, legacy "delivery") — phase 4
 
 | Legacy (`network-delivery`) | New | Permission | Status |
 |---|---|---|---|
-| GET `options`, GET `devices` | `deployments/options`, `deployments/devices` | `network:deploy:list` | todo |
-| `orders` list/create, `orders/:id` get/edit | `deployments`, `deployments/:id` | `network:deploy:{list,query,create,edit}` | todo |
-| `orders/:id/{execute,cancel,retry}` | `deployments/:id/{execute,cancel,retry}` (task `deploy:target`) | `network:deploy:{execute,cancel,retry}` | todo |
-| `orders/:id/targets/:targetId` | `deployments/:id/targets/:targetId` | `network:deploy:query` | todo |
+| GET `options` | `deployments/options` | `network:deploy:list` | done |
+| GET `devices` | `devices` + `devices/:id/connection` (inventory and readiness) | `network:device:list` | done |
+| `orders` list/create, `orders/:id` get/edit | `deployments`, `deployments/:id` (create needs `requestKey`) | `network:deploy:{list,query,create,edit}` | done |
+| `orders/:id/{execute,cancel,retry}` | `deployments/:id/{execute,cancel,retry}` (tasks `deploy:start`, `deploy:target`, periodic `deploy:recover`) | `network:deploy:{execute,cancel,retry}` | done |
+| `orders/:id/targets/:targetId` | `deployments/:id/targets/:targetId` (output and receipts) | `network:deploy:query` | done |
 
 ## Firewall (firewall) — phase 5
 

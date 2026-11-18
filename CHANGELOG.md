@@ -25,3 +25,8 @@ All notable changes to this project are documented here. The format follows
 - Circuits with A/Z ends, Zabbix bindings and traffic; CSV export.
 - Device access: connection profiles inferred from inventory, credentials
   per profile, device leases with quarantine and the periodic lease sweep.
+- Diagnostics (ping, mtr, traceroute, nexttrace, iperf3) with output stored
+  per run, per-user rate limit and cross-replica cancellation.
+- Configuration deployment: drafts, schedules, idempotent creation, per-target
+  tasks with durable write intent and receipts, quarantine on uncertain
+  outcomes, safe retry and cancellation.

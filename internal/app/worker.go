@@ -20,6 +20,7 @@ func (a *App) RunWorker(ctx context.Context) error {
 	a.jobRunner.Register(mux)
 	a.net.syncer.Register(mux)
 	a.net.sweeper.Register(mux)
+	a.net.deployer.Register(mux)
 	if err := a.net.syncer.Recover(ctx); err != nil {
 		return err
 	}
@@ -56,5 +57,5 @@ func (a *App) RunWorker(ctx context.Context) error {
 
 // periodicTasks lists the fixed housekeeping schedule other domains need.
 func (a *App) periodicTasks() []*asynq.PeriodicTaskConfig {
-	return []*asynq.PeriodicTaskConfig{a.net.sweeper.Schedule()}
+	return []*asynq.PeriodicTaskConfig{a.net.sweeper.Schedule(), a.net.deployer.Schedule()}
 }
