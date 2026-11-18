@@ -1,0 +1,17 @@
+set system host-name lab-srx
+set interfaces ge-0/0/0 unit 0 family inet address 192.0.2.1/24
+set interfaces ge-0/0/1 unit 0 family inet address 198.51.100.1/24
+set security zones security-zone inside interfaces ge-0/0/0.0
+set security zones security-zone outside interfaces ge-0/0/1.0
+set security address-book internal attach zone inside
+set security address-book external attach zone outside
+set security address-book internal address client 192.0.2.10/32
+set security address-book internal address-set clients address client
+set security address-book external address web 198.51.100.20/32
+set security address-book global address fallback 198.51.100.30/32
+set applications application https protocol tcp
+set applications application https destination-port 443
+set security policies from-zone inside to-zone outside policy permit-web match source-address clients
+set security policies from-zone inside to-zone outside policy permit-web match destination-address web
+set security policies from-zone inside to-zone outside policy permit-web match application https
+set security policies from-zone inside to-zone outside policy permit-web then permit
