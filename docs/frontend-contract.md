@@ -1,0 +1,70 @@
+# Frontend contract changes
+
+What motor-ui changes to talk to this backend instead of the legacy one.
+`docs/capabilities.md` maps every endpoint; this page lists the rules that
+apply everywhere.
+
+## Unchanged
+
+- Envelope `{requestId, code, msg, data}`; `code === 200` is success.
+  `lib/http.ts` keeps unwrapping `data` and turning other codes into
+  `ApiError`.
+- Pagination: `pageIndex` (1-based) and `pageSize` in the query; pages are
+  `{list, count, pageIndex, pageSize}`.
+- IDs are JSON numbers.
+- Permission keys keep the `module:resource:action` shape; `*` and
+  `module:*` grants still match everything below them.
+- Optimistic locking through `version`; a stale write answers 409.
+
+## Changed everywhere
+
+| Area | Legacy | Now |
+|---|---|---|
+| HTTP status | always 200, error code in the body | the status equals `code` (4xx/5xx on failure) |
+| Error detail | `msg` only | `msg` for people, `reason` for code (`circuit.not_found`); branch on `reason`, never on `msg` |
+| Paths | `sys-user`, `network-device`, `sysjob`, `network-fabrics` | plural kebab-case resources: `users`, `devices`, `jobs`, `fabrics` |
+| Non-CRUD actions | `PUT role-status`, `GET job/start/:id` | sub-resources: `PUT roles/:id/status`, `POST jobs/:id/enable` |
+| Status fields | `"2"`, `1`, `"0"` | lowercase string enums: `active`/`disabled`, `enabled`/`disabled`, … |
+| Times | mixed strings and millisecond numbers | RFC 3339 strings; dates without time as `2006-01-02` |
+| Bulk delete | `DELETE /x` with `{ids}` | unchanged shape; single delete is `DELETE /x/:id` |
+
+## Session
+
+| Legacy | Now |
+|---|---|
+| `GET captcha` → `{data: dataURI, id}` at the envelope root | `GET captcha` → `data: {id, image}` |
+| `POST login` → `{token, expire}` at the root, or `{mfaRequired, challengeToken}` | `POST session` → `data: {token, expiresAt}` or `data: {mfaRequired, challengeToken, expiresIn}` |
+| `POST login` with `challengeToken` + code | `POST session/mfa` with `{challengeToken, code}` or `{challengeToken, recoveryCode}` |
+| `POST logout` | `DELETE session` (revokes every token of the user) |
+| — | `POST session/refresh` → a new token |
+| `GET getinfo` → `{userId, userName, roles, permissions, buttons, …}` | `GET me` → `{userId, username, name, avatar, departmentId, roles: string[], permissions: string[]}` |
+
+The login form sends `{username, password, captchaId, captcha}`.
+
+## Roles and permissions
+
+- The role editor reads the permission tree from `GET permissions` and
+  sends `permissions: string[]` (keys) with the role; no menu IDs.
+- A user holds several roles: `roleIds: number[]`.
+- Menus no longer come from the backend at all; motor-ui already defines
+  them. Department data scope is gone.
+
+## Jobs
+
+- `kind` is `http` or `builtin`; `target` is the URL or the builtin name
+  (`GET jobs/builtins`).
+- Run logs are stored per run: `GET jobs/:id/runs`, `GET job-runs/:id`.
+  The WebSocket log console is gone; poll instead.
+
+## Network
+
+- Devices: `status`, `role`, `type` strings; manual fields need
+  `groupSource` and `classificationSource` (`auto` returns a field to
+  sync control).
+- Connections: `GET/PUT devices/:id/connection` with `readReady`,
+  `writeReady` and `reason` instead of `ready`.
+- Diagnostics: run IDs are numbers; output is polled from
+  `GET diagnostics/:id`.
+- Deploy (legacy "delivery"): `deployments` replaces `network-delivery/orders`;
+  a create needs a UUID `requestKey`; execute sends `{version}`; retry sends
+  a new `{requestKey}`.
