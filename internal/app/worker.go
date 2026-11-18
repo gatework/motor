@@ -29,7 +29,8 @@ func (a *App) RunWorker(ctx context.Context) error {
 	}
 
 	scheduler, err := asynq.NewPeriodicTaskManager(asynq.PeriodicTaskManagerOpts{
-		RedisUniversalClient:       a.rdb,
+		// Its own connection: the manager closes it on shutdown.
+		RedisConnOpt:               task.RedisOpt(a.cfg.Redis),
 		PeriodicTaskConfigProvider: job.NewSchedule(a.db, a.periodicTasks(), a.log),
 		SyncInterval:               30 * time.Second,
 		SchedulerOpts: &asynq.SchedulerOpts{
