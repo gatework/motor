@@ -1,0 +1,38 @@
+package config_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/gatework/motor/internal/config"
+)
+
+func TestLoad_FromEnvironment(t *testing.T) {
+	t.Setenv("MOTOR_DATABASE_URL", "postgres://u:p@db/motor")
+	t.Setenv("MOTOR_REDIS_ADDR", "redis:6379")
+	t.Setenv("MOTOR_AUTH_JWT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("MOTOR_HTTP_ADDR", ":9000")
+
+	c, err := config.Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HTTP.Addr != ":9000" || c.Database.URL != "postgres://u:p@db/motor" || c.Worker.Queues["critical"] == 0 {
+		t.Fatalf("Load() = %+v", c)
+	}
+}
+
+func TestLoad_ReportsEveryMissingSecret(t *testing.T) {
+	t.Setenv("MOTOR_DATABASE_URL", "")
+	t.Setenv("MOTOR_REDIS_ADDR", "")
+	t.Setenv("MOTOR_AUTH_JWT_SECRET", "")
+	_, err := config.Load("")
+	if err == nil {
+		t.Fatal("Load() accepted an empty configuration")
+	}
+	for _, want := range []string{"database.url", "redis.addr", "auth.jwt_secret"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+}

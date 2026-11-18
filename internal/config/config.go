@@ -1,0 +1,160 @@
+// Package config loads and validates the motor configuration.
+//
+// Settings come from an optional YAML file and are overridden by MOTOR_*
+// environment variables: the key http.addr is read from MOTOR_HTTP_ADDR.
+// Secrets are expected from the environment only.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/spf13/viper"
+)
+
+// Config is the complete process configuration.
+type Config struct {
+	HTTP     HTTP     `mapstructure:"http"`
+	Database Database `mapstructure:"database"`
+	Redis    Redis    `mapstructure:"redis"`
+	Auth     Auth     `mapstructure:"auth"`
+	Log      Log      `mapstructure:"log"`
+	Worker   Worker   `mapstructure:"worker"`
+	Metrics  Metrics  `mapstructure:"metrics"`
+	Shutdown Shutdown `mapstructure:"shutdown"`
+}
+
+// HTTP configures the API server.
+type HTTP struct {
+	Addr           string        `mapstructure:"addr"`
+	ReadTimeout    time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout   time.Duration `mapstructure:"write_timeout"`
+	TrustedProxies []string      `mapstructure:"trusted_proxies"`
+	UploadDir      string        `mapstructure:"upload_dir"`
+}
+
+// Database configures the PostgreSQL connection pool.
+type Database struct {
+	URL             string        `mapstructure:"url"`
+	MaxOpenConns    int           `mapstructure:"max_open_conns"`
+	MaxIdleConns    int           `mapstructure:"max_idle_conns"`
+	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
+	SlowThreshold   time.Duration `mapstructure:"slow_threshold"`
+}
+
+// Redis configures the Redis connection shared by cache and asynq.
+type Redis struct {
+	Addr     string `mapstructure:"addr"`
+	Password string `mapstructure:"password"`
+	DB       int    `mapstructure:"db"`
+}
+
+// Auth configures sessions and login protection.
+type Auth struct {
+	JWTSecret      string        `mapstructure:"jwt_secret"`
+	TokenTTL       time.Duration `mapstructure:"token_ttl"`
+	CaptchaEnabled bool          `mapstructure:"captcha_enabled"`
+	LoginAttempts  int           `mapstructure:"login_attempts"`
+	LoginWindow    time.Duration `mapstructure:"login_window"`
+}
+
+// Log configures the process logger.
+type Log struct {
+	Level  string `mapstructure:"level"`
+	Format string `mapstructure:"format"`
+}
+
+// Worker configures the asynq task server.
+type Worker struct {
+	Concurrency int            `mapstructure:"concurrency"`
+	Queues      map[string]int `mapstructure:"queues"`
+}
+
+// Metrics configures the Prometheus endpoint. An empty token disables it.
+type Metrics struct {
+	Token string `mapstructure:"token"`
+}
+
+// Shutdown bounds how long the process waits for in-flight work.
+type Shutdown struct {
+	Timeout time.Duration `mapstructure:"timeout"`
+}
+
+// Load reads the file at path, when path is not empty, applies environment
+// overrides and validates the result.
+func Load(path string) (Config, error) {
+	v := viper.New()
+	setDefaults(v)
+	v.SetEnvPrefix("MOTOR")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	if path != "" {
+		v.SetConfigFile(path)
+		if err := v.ReadInConfig(); err != nil {
+			return Config{}, fmt.Errorf("config: read %s: %w", path, err)
+		}
+	}
+	var c Config
+	if err := v.Unmarshal(&c); err != nil {
+		return Config{}, fmt.Errorf("config: decode: %w", err)
+	}
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+// Validate reports every invalid setting at once.
+func (c Config) Validate() error {
+	var errs []error
+	if c.Database.URL == "" {
+		errs = append(errs, errors.New("config: database.url is required (MOTOR_DATABASE_URL)"))
+	}
+	if c.Redis.Addr == "" {
+		errs = append(errs, errors.New("config: redis.addr is required (MOTOR_REDIS_ADDR)"))
+	}
+	if len(c.Auth.JWTSecret) < 32 {
+		errs = append(errs, errors.New("config: auth.jwt_secret must be at least 32 bytes (MOTOR_AUTH_JWT_SECRET)"))
+	}
+	if c.Auth.TokenTTL <= 0 {
+		errs = append(errs, errors.New("config: auth.token_ttl must be positive"))
+	}
+	if c.Worker.Concurrency <= 0 {
+		errs = append(errs, errors.New("config: worker.concurrency must be positive"))
+	}
+	if c.Shutdown.Timeout <= 0 {
+		errs = append(errs, errors.New("config: shutdown.timeout must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+// setDefaults declares every key, which also lets AutomaticEnv override
+// keys that the file does not mention.
+func setDefaults(v *viper.Viper) {
+	v.SetDefault("http.addr", ":8000")
+	v.SetDefault("http.read_timeout", 30*time.Second)
+	v.SetDefault("http.write_timeout", 60*time.Second)
+	v.SetDefault("http.trusted_proxies", []string{})
+	v.SetDefault("http.upload_dir", "data/upload")
+	v.SetDefault("database.url", "")
+	v.SetDefault("database.max_open_conns", 20)
+	v.SetDefault("database.max_idle_conns", 5)
+	v.SetDefault("database.conn_max_lifetime", time.Hour)
+	v.SetDefault("database.slow_threshold", 500*time.Millisecond)
+	v.SetDefault("redis.addr", "")
+	v.SetDefault("redis.password", "")
+	v.SetDefault("redis.db", 0)
+	v.SetDefault("auth.jwt_secret", "")
+	v.SetDefault("auth.token_ttl", 8*time.Hour)
+	v.SetDefault("auth.captcha_enabled", true)
+	v.SetDefault("auth.login_attempts", 20)
+	v.SetDefault("auth.login_window", 5*time.Minute)
+	v.SetDefault("log.level", "info")
+	v.SetDefault("log.format", "json")
+	v.SetDefault("worker.concurrency", 20)
+	v.SetDefault("worker.queues", map[string]int{"critical": 6, "default": 3, "analysis": 2, "low": 1})
+	v.SetDefault("metrics.token", "")
+	v.SetDefault("shutdown.timeout", 25*time.Second)
+}
