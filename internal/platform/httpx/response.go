@@ -31,20 +31,14 @@ func OK(c *gin.Context, data any) {
 	})
 }
 
-// PageData is the data of a paginated response.
-type PageData[T any] struct {
-	List      []T   `json:"list"`
-	Count     int64 `json:"count"`
-	PageIndex int   `json:"pageIndex"`
-	PageSize  int   `json:"pageSize"`
-}
-
-// Page writes one page of a list. A nil list is sent as [].
-func Page[T any](c *gin.Context, list []T, count int64, p PageQuery) {
-	if list == nil {
-		list = []T{}
+// Respond writes data, or err when it is not nil. It keeps handlers that
+// call one service method to a single line.
+func Respond(c *gin.Context, data any, err error) {
+	if err != nil {
+		Fail(c, err)
+		return
 	}
-	OK(c, PageData[T]{List: list, Count: count, PageIndex: p.PageIndex, PageSize: p.PageSize})
+	OK(c, data)
 }
 
 // Fail writes err as an error response. Classified errors show their

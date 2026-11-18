@@ -5,28 +5,38 @@ declared:
   - ./internal/cli
   - ./internal/config
   - ./internal/iam
+  - ./internal/job
+  - ./internal/system
   - ./internal/platform/apperr
+  - ./internal/platform/audit
   - ./internal/platform/auth
   - ./internal/platform/authz
   - ./internal/platform/database
   - ./internal/platform/database/dbtest
   - ./internal/platform/httpx
+  - ./internal/platform/page
+  - ./internal/platform/secretbox
+  - ./internal/platform/upload
   - ./internal/platform/task
   - ./migrations
 
 rules:
   - name: the entrypoint only wires the command line
     packages: [./cmd/...]
-    deny: [./internal/app, ./internal/platform/..., ./internal/iam]
+    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job]
 
   - name: infrastructure never depends on business domains or wiring
     packages: [./internal/platform/...]
-    deny: [./internal/app, ./internal/cli, ./internal/iam]
+    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job]
 
   - name: configuration is a leaf
     packages: [./internal/config]
     deny: [./internal/...]
 
   - name: business domains never depend on wiring or commands
-    packages: [./internal/iam]
+    packages: [./internal/iam, ./internal/system, ./internal/job]
     deny: [./internal/app, ./internal/cli]
+
+  - name: domains do not reach into each other
+    packages: [./internal/iam, ./internal/system, ./internal/job]
+    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/...]

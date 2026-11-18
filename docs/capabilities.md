@@ -18,37 +18,32 @@ rules become permission keys; GET-for-write disappears.
 | POST `logout` | DELETE `session` | authenticated | 1 | done |
 | — (refresh removed in legacy) | POST `session/refresh` | authenticated | 1 | done |
 | GET `getinfo` | GET `me` | authenticated | 1 | done |
-| GET `user/profile` | GET `me/profile` | authenticated | 2 | todo |
-| PUT `user/pwd/set` | PUT `me/password` | authenticated | 2 | todo |
-| POST `user/avatar` | PUT `me/avatar` | authenticated | 2 | todo |
-| GET `account/mfa`, POST `account/mfa/{setup,cancel,enable,disable,regenerate}` | GET `me/mfa`, POST `me/mfa/{setup,cancel,enable,disable,recovery-codes}` | authenticated | 2 | todo |
+| GET `user/profile` | GET/PUT `me/profile` | authenticated | 2 | done |
+| PUT `user/pwd/set` | PUT `me/password` (returns a fresh token) | authenticated | 2 | done |
+| POST `user/avatar` | PUT `me/avatar` (multipart `file`) | authenticated | 2 | done |
+| GET `account/mfa`, POST `account/mfa/{setup,cancel,enable,disable,regenerate}` | GET `me/mfa`, POST `me/mfa/{setup,cancel,enable,disable,recovery-codes}`; POST `session/mfa` completes a challenged login | authenticated | 2 | done |
 | `account/settings`, `account/registration/email`, `account/register`, `account/password/{forgot,reset}`, `account/registration-policy` | — | — | — | dropped |
 
-## System administration (iam, system) — phase 2
+## System administration (iam, system, job) — phase 2
 
 | Legacy | New | Permission | Status |
 |---|---|---|---|
-| `sys-user` CRUD, `user/status`, `user/pwd/reset` | `users`, `users/:id`, `PUT users/:id/status`, `PUT users/:id/password` | `system:user:{list,query,create,edit,remove,reset}` | todo |
-| `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id`, `PUT roles/:id/status`, `GET roles/:id/permissions`, `PUT roles/:id/permissions` | `system:role:*` | todo |
+| `sys-user` CRUD, `user/status`, `user/pwd/reset` | `users`, `users/:id`, `PUT users/:id/status`, `PUT users/:id/password`, `DELETE users` | `system:user:{list,query,create,edit,remove,reset}` | done |
+| `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id` (carries `permissions`), `roles/options`, `PUT roles/:id/status`, `DELETE roles` | `system:role:*` | done |
 | `roledatascope`, `roleDeptTreeselect/:id` | — | — | dropped (data scope) |
-| `menu` CRUD, `menurole` | `permissions` (tree, read-only seed + labels) | `system:permission:list` | todo |
-| `dept` CRUD, `deptTree` | `departments`, `departments/tree` | `system:department:*` | todo |
-| `post` CRUD | `posts` | `system:post:*` | todo |
-| `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `dictionaries/:id/entries`, `dictionaries/:code/options` | `system:dictionary:*` | todo |
-| `config` CRUD, `configKey/:key`, `set-config`, `app-config` | `settings`, `settings/:key`, `GET public/settings` | `system:setting:*` | todo |
-| `public/uploadFile` | POST `files` (local disk) | authenticated | todo |
-| `sys-api` | `GET routes` (read-only route catalogue) | `system:route:list` | todo |
-| `sys-login-log`, `sys-opera-log`, `operlog/clean` | `audit/logins`, `audit/operations`, `DELETE audit/operations` | `system:audit:{list,remove}` | todo |
-| `server-monitor` | `GET system/host` | `system:host:view` | todo |
+| `menu` CRUD, `menurole` | `GET permissions` (tree; rows come from code via `motor seed`) | `system:permission:list` | done |
+| `dept` CRUD, `deptTree` | `departments` (tree), `POST departments`, `PUT/DELETE departments/:id` | `system:department:*` | done |
+| `post` CRUD | `posts`, `PUT posts/:id`, `DELETE posts` | `system:post:*` | done |
+| `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `dictionaries/:id/entries`, `dictionary-entries/:id`, `dictionary-options/:code` | `system:dictionary:*` | done |
+| `config` CRUD, `configKey/:key`, `set-config`, `app-config` | `GET settings`, `PUT settings/:key`, `GET public/settings` (keys are declared in code) | `system:setting:*` | done |
+| `public/uploadFile` | avatar upload only (`me/avatar`); files served under `/uploads` | authenticated | done |
+| `sys-api` | `GET system/routes` (read-only route catalogue) | `system:route:list` | done |
+| `sys-login-log`, `sys-opera-log`, `operlog/clean` | `audit/logins`, `audit/operations`, `DELETE audit?before=` | `system:audit:{list,remove}` | done |
+| `server-monitor` | `GET system/host` | `system:host:view` | done |
 | `health`, `ready`, `metrics` | `GET /healthz`, `GET /readyz`, `GET /metrics` (bearer) | public / token | done |
-
-## Scheduled jobs (job) — phase 2
-
-| Legacy | New | Permission | Status |
-|---|---|---|---|
-| `sysjob` CRUD | `jobs`, `jobs/:id` | `system:job:{list,query,create,edit,remove}` | todo |
-| POST `job/start/:id`, `job/remove/:id` | POST `jobs/:id/enable`, `jobs/:id/disable`, `jobs/:id/run` | `system:job:edit` | todo |
-| WebSocket `/ws/:id/log` tailing a log file | `GET jobs/:id/runs`, `GET job-runs/:id` (output stored per run) | `system:job:query` | todo |
+| `sysjob` CRUD | `jobs`, `jobs/:id`, `jobs/builtins`, `DELETE jobs` | `system:job:{list,query,create,edit,remove}` | done |
+| POST `job/start/:id`, `job/remove/:id` | POST `jobs/:id/enable`, `jobs/:id/disable`, `jobs/:id/run` | `system:job:{edit,run}` | done |
+| WebSocket `/ws/:id/log` tailing a log file | `GET jobs/:id/runs`, `GET job-runs/:id` (output stored per run) | `system:job:query` | done |
 
 ## Inventory (device) — phase 3
 

@@ -19,6 +19,7 @@ import (
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/httpx"
+	"github.com/gatework/motor/internal/system"
 )
 
 var errNoRoute = apperr.ErrNotFound.WithMessage("接口不存在")
@@ -40,9 +41,16 @@ func (a *App) Handler() (http.Handler, error) {
 		r.GET("/metrics", a.metrics())
 	}
 
+	r.Static(a.uploads.URLPrefix(), a.uploads.Dir())
+
 	api := r.Group("/api/v1")
-	authed := api.Group("", auth.Middleware(a.issuer, a.sessions))
+	authed := api.Group("", auth.Middleware(a.issuer, a.sessions), a.audit.Middleware())
 	iam.NewSessionHandler(a.sessions, a.captchas).Register(api, authed)
+	a.iamMe.Register(authed)
+	a.iamAdmin.Register(authed, a.guard)
+	system.NewHandler(system.NewDictionaries(a.db), a.settings, a.audit, system.NewHost("/"), routeLister(r)).
+		Register(api, authed, a.guard)
+	a.jobs.Register(authed, a.guard)
 	return r, nil
 }
 
@@ -80,6 +88,17 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	a.log.InfoContext(ctx, "http server stopped")
 	return nil
+}
+
+func routeLister(r *gin.Engine) func() []system.Route {
+	return func() []system.Route {
+		info := r.Routes()
+		out := make([]system.Route, 0, len(info))
+		for _, ri := range info {
+			out = append(out, system.Route{Method: ri.Method, Path: ri.Path})
+		}
+		return out
+	}
 }
 
 type check struct {

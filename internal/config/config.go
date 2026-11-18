@@ -33,6 +33,7 @@ type HTTP struct {
 	WriteTimeout   time.Duration `mapstructure:"write_timeout"`
 	TrustedProxies []string      `mapstructure:"trusted_proxies"`
 	UploadDir      string        `mapstructure:"upload_dir"`
+	UploadMaxBytes int64         `mapstructure:"upload_max_bytes"`
 }
 
 // Database configures the PostgreSQL connection pool.
@@ -58,6 +59,9 @@ type Auth struct {
 	CaptchaEnabled bool          `mapstructure:"captcha_enabled"`
 	LoginAttempts  int           `mapstructure:"login_attempts"`
 	LoginWindow    time.Duration `mapstructure:"login_window"`
+	// MFAKey is the base64 32-byte key that seals TOTP secrets. Without it,
+	// users cannot enrol in multi-factor authentication.
+	MFAKey string `mapstructure:"mfa_key"`
 }
 
 // Log configures the process logger.
@@ -138,6 +142,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("http.write_timeout", 60*time.Second)
 	v.SetDefault("http.trusted_proxies", []string{})
 	v.SetDefault("http.upload_dir", "data/upload")
+	v.SetDefault("http.upload_max_bytes", 32<<20)
 	v.SetDefault("database.url", "")
 	v.SetDefault("database.max_open_conns", 20)
 	v.SetDefault("database.max_idle_conns", 5)
@@ -151,6 +156,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.captcha_enabled", true)
 	v.SetDefault("auth.login_attempts", 20)
 	v.SetDefault("auth.login_window", 5*time.Minute)
+	v.SetDefault("auth.mfa_key", "")
 	v.SetDefault("log.level", "info")
 	v.SetDefault("log.format", "json")
 	v.SetDefault("worker.concurrency", 20)

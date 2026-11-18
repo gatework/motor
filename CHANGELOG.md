@@ -13,3 +13,10 @@ All notable changes to this project are documented here. The format follows
   every token, and `GET /api/v1/me` with roles and permission keys.
 - Permission keys enforced through Casbin; `motor seed` synchronises the
   permission tree and creates the admin role and account.
+- Users, roles, departments, posts and the permission tree; profile,
+  password change and avatar; TOTP multi-factor authentication with
+  recovery codes.
+- Dictionaries, settings, login and operation audit trail, host monitor and
+  route catalogue.
+- Scheduled jobs (HTTP or builtin) on the asynq periodic task manager, with
+  stored run history.

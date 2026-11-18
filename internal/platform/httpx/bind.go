@@ -14,35 +14,6 @@ import (
 	"github.com/gatework/motor/internal/platform/apperr"
 )
 
-// Page size bounds.
-const (
-	DefaultPageSize = 20
-	MaxPageSize     = 200
-)
-
-// PageQuery is the pagination part of a list query.
-type PageQuery struct {
-	PageIndex int `form:"pageIndex"`
-	PageSize  int `form:"pageSize"`
-}
-
-// Normalize clamps the query to valid bounds.
-func (p PageQuery) Normalize() PageQuery {
-	if p.PageIndex < 1 {
-		p.PageIndex = 1
-	}
-	if p.PageSize < 1 {
-		p.PageSize = DefaultPageSize
-	}
-	p.PageSize = min(p.PageSize, MaxPageSize)
-	return p
-}
-
-// Offset returns the number of rows before the page.
-func (p PageQuery) Offset() int {
-	return (p.PageIndex - 1) * p.PageSize
-}
-
 // IDs is the body of a bulk delete.
 type IDs struct {
 	IDs []int64 `json:"ids" binding:"required,min=1,max=500,dive,gt=0"`

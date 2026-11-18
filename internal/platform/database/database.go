@@ -21,12 +21,12 @@ import (
 func Open(ctx context.Context, cfg config.Database, log *slog.Logger) (*gorm.DB, error) {
 	db, err := gorm.Open(postgres.Open(cfg.URL), &gorm.Config{
 		TranslateError: true,
-		Logger: logger.NewSlogLogger(log.With(slog.String("component", "gorm")), logger.Config{
+		Logger: quietConstraints{Interface: logger.NewSlogLogger(log.With(slog.String("component", "gorm")), logger.Config{
 			SlowThreshold:             cfg.SlowThreshold,
 			IgnoreRecordNotFoundError: true,
 			ParameterizedQueries:      true,
 			LogLevel:                  logger.Warn,
-		}),
+		})},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("database: open: %w", err)

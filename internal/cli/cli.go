@@ -17,7 +17,6 @@ import (
 
 	"github.com/gatework/motor/internal/app"
 	"github.com/gatework/motor/internal/config"
-	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/migrations"
@@ -159,7 +158,7 @@ func newSeed(o *options) *cobra.Command {
 				return err
 			}
 			defer closeLogged(ctx, log, "database", func() error { return database.Close(db) })
-			res, err := iam.Seed(ctx, db, app.Catalog(), os.Getenv("MOTOR_SEED_ADMIN_PASSWORD"))
+			res, err := app.Seed(ctx, db, os.Getenv("MOTOR_SEED_ADMIN_PASSWORD"))
 			if err != nil {
 				return err
 			}

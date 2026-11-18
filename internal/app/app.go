@@ -15,9 +15,12 @@ import (
 
 	"github.com/gatework/motor/internal/config"
 	"github.com/gatework/motor/internal/iam"
+	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/database"
+	"github.com/gatework/motor/internal/platform/upload"
+	"github.com/gatework/motor/internal/system"
 	"github.com/gatework/motor/migrations"
 )
 
@@ -31,9 +34,18 @@ type App struct {
 	migrator *database.Migrator
 	guard    *authz.Guard
 	issuer   *auth.Issuer
+	uploads  *upload.Store
 
 	sessions *iam.Sessions
 	captchas *iam.Captchas
+	iamAdmin *iam.AdminHandler
+	iamMe    *iam.MeHandler
+
+	audit     *system.Audit
+	settings  *system.Settings
+	jobs      *job.Handler
+	jobRunner *job.Runner
+	builtins  job.Builtins
 }
 
 // New opens the database and Redis and builds every service. The caller
@@ -60,16 +72,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *App, err 
 	if a.issuer, err = auth.NewIssuer([]byte(cfg.Auth.JWTSecret), cfg.Auth.TokenTTL, nil); err != nil {
 		return nil, fmt.Errorf("app: %w", err)
 	}
+	a.uploads = upload.New(cfg.HTTP.UploadDir, "/uploads", cfg.HTTP.UploadMaxBytes)
 
-	iamStore := iam.NewStore(a.db)
-	if a.guard, err = authz.NewGuard(ctx, iamStore, a.rdb, Catalog()); err != nil {
+	a.audit = system.NewAudit(a.db, a.log)
+	a.settings = system.NewSettings(a.db)
+	a.builtins = job.NewBuiltins(auditPruneBuiltin(a.audit, a.settings))
+	if err = a.buildIAM(ctx); err != nil {
 		return nil, err
 	}
-	a.captchas = iam.NewCaptchas(a.rdb, cfg.Auth.CaptchaEnabled)
-	a.sessions = iam.NewSessions(iamStore, a.issuer, a.captchas, a.guard, a.rdb, iam.LoginLimit{
-		Attempts: cfg.Auth.LoginAttempts,
-		Window:   cfg.Auth.LoginWindow,
-	})
+	a.jobRunner = job.NewRunner(a.db, a.builtins, a.log)
+	a.jobs = job.NewHandler(job.NewService(a.db, a.tasks, a.builtins), a.jobRunner)
 	return a, nil
 }
 
@@ -91,5 +103,45 @@ func (a *App) Close() error {
 func Catalog() []authz.Permission {
 	catalog := []authz.Permission{iam.RootPermission()}
 	catalog = append(catalog, iam.Permissions()...)
+	catalog = append(catalog, system.Permissions()...)
+	catalog = append(catalog, job.Permissions()...)
 	return catalog
+}
+
+// Seed initialises reference data. It is idempotent.
+func Seed(ctx context.Context, db *gorm.DB, adminPassword string) (iam.SeedResult, error) {
+	res, err := iam.Seed(ctx, db, Catalog(), adminPassword)
+	if err != nil {
+		return res, err
+	}
+	if err := system.SeedSettings(ctx, db); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+func (a *App) buildIAM(ctx context.Context) error {
+	box, err := mfaBox(a.cfg.Auth.MFAKey)
+	if err != nil {
+		return err
+	}
+	store := iam.NewStore(a.db)
+	if a.guard, err = authz.NewGuard(ctx, store, a.rdb, Catalog()); err != nil {
+		return err
+	}
+	cache := iam.NewAuthCache(a.rdb)
+	mfa := iam.NewMFA(a.db, box)
+	a.captchas = iam.NewCaptchas(a.rdb, a.cfg.Auth.CaptchaEnabled)
+	a.sessions = iam.NewSessions(store, mfa, a.issuer, a.captchas, a.guard, a.rdb, a.audit, iam.LoginLimit{
+		Attempts: a.cfg.Auth.LoginAttempts,
+		Window:   a.cfg.Auth.LoginWindow,
+	})
+	a.iamAdmin = iam.NewAdminHandler(
+		iam.NewUsers(a.db, cache, a.guard),
+		iam.NewRoles(a.db, a.guard),
+		iam.NewDepartments(a.db),
+		iam.NewPosts(a.db),
+	)
+	a.iamMe = iam.NewMeHandler(iam.NewProfiles(a.db, cache, a.issuer, a.uploads), mfa)
+	return nil
 }

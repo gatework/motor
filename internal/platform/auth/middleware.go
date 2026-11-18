@@ -66,6 +66,13 @@ func Current(c *gin.Context) (Principal, bool) {
 	return p, ok
 }
 
+// Actor returns the authenticated user's ID, or 0 outside Middleware.
+// Handlers pass it to services that record who changed what.
+func Actor(c *gin.Context) int64 {
+	p, _ := Current(c)
+	return p.UserID
+}
+
 // bearer returns the raw bearer token of the request.
 func bearer(c *gin.Context) (string, bool) {
 	h := c.GetHeader("Authorization")

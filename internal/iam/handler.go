@@ -24,6 +24,7 @@ func NewSessionHandler(sessions *Sessions, captchas *Captchas) *SessionHandler {
 func (h *SessionHandler) Register(public, authed gin.IRoutes) {
 	public.GET("/captcha", h.captcha)
 	public.POST("/session", h.login)
+	public.POST("/session/mfa", h.completeMFA)
 	authed.DELETE("/session", h.logout)
 	authed.POST("/session/refresh", h.refresh)
 	authed.GET("/me", h.me)
@@ -57,12 +58,38 @@ func (h *SessionHandler) login(c *gin.Context) {
 		CaptchaID: req.CaptchaID,
 		Captcha:   req.Captcha,
 		ClientIP:  c.ClientIP(),
+		UserAgent: c.Request.UserAgent(),
 	})
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
 	httpx.OK(c, tok)
+}
+
+type mfaLoginRequest struct {
+	ChallengeToken string `json:"challengeToken" binding:"required,max=64"`
+	Code           string `json:"code" binding:"omitempty,len=6,numeric"`
+	RecoveryCode   string `json:"recoveryCode" binding:"max=16"`
+}
+
+func (h *SessionHandler) completeMFA(c *gin.Context) {
+	var req mfaLoginRequest
+	if err := httpx.BindJSON(c, &req); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	if (req.Code == "") == (req.RecoveryCode == "") {
+		httpx.Fail(c, apperr.ErrInvalid.WithMessage("请提供验证码或恢复码之一"))
+		return
+	}
+	tok, err := h.sessions.CompleteMFA(c.Request.Context(), MFAInput{
+		Challenge:    req.ChallengeToken,
+		Code:         req.Code,
+		RecoveryCode: req.RecoveryCode,
+		ClientIP:     c.ClientIP(),
+	})
+	httpx.Respond(c, tok, err)
 }
 
 func (h *SessionHandler) logout(c *gin.Context) {

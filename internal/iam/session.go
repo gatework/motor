@@ -2,20 +2,21 @@ package iam
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/go-redis/redis_rate/v10"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/gatework/motor/internal/platform/apperr"
+	"github.com/gatework/motor/internal/platform/audit"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 )
-
-const authStateTTL = 5 * time.Minute
 
 // LoginInput is a password login attempt.
 type LoginInput struct {
@@ -24,6 +25,12 @@ type LoginInput struct {
 	CaptchaID string
 	Captcha   string
 	ClientIP  string
+	UserAgent string
+}
+
+// LoginRecorder stores sign-in attempts for the audit trail.
+type LoginRecorder interface {
+	RecordLogin(ctx context.Context, e audit.Login) error
 }
 
 // Me is the signed-in user as the frontend sees it.
@@ -43,55 +50,104 @@ type LoginLimit struct {
 	Window   time.Duration
 }
 
+// LoginResult is either a token or a second-factor challenge.
+type LoginResult struct {
+	*auth.Token
+
+	MFARequired bool   `json:"mfaRequired,omitempty"`
+	Challenge   string `json:"challengeToken,omitempty"`
+	ExpiresIn   int    `json:"expiresIn,omitempty"`
+}
+
+// MFAInput completes a sign-in that needs a second factor.
+type MFAInput struct {
+	Challenge    string
+	Code         string
+	RecoveryCode string
+	ClientIP     string
+}
+
+const challengeTTL = 5 * time.Minute
+
 // Sessions signs users in and out and answers who the caller is.
 type Sessions struct {
+	recorder LoginRecorder
+	mfa      *MFA
+	rdb      redis.Cmdable
 	store    *Store
 	issuer   *auth.Issuer
 	captchas *Captchas
 	guard    *authz.Guard
-	rdb      redis.Cmdable
+	cache    AuthCache
 	limiter  *redis_rate.Limiter
 	limit    redis_rate.Limit
 }
 
 // NewSessions returns the session service.
-func NewSessions(store *Store, issuer *auth.Issuer, captchas *Captchas, guard *authz.Guard, rdb *redis.Client, limit LoginLimit) *Sessions {
+func NewSessions(store *Store, mfa *MFA, issuer *auth.Issuer, captchas *Captchas, guard *authz.Guard, rdb *redis.Client, recorder LoginRecorder, limit LoginLimit) *Sessions {
 	return &Sessions{
+		recorder: recorder,
+		mfa:      mfa,
+		rdb:      rdb,
 		store:    store,
 		issuer:   issuer,
 		captchas: captchas,
 		guard:    guard,
-		rdb:      rdb,
+		cache:    AuthCache{rdb: rdb},
 		limiter:  redis_rate.NewLimiter(rdb),
 		limit:    redis_rate.Limit{Rate: limit.Attempts, Burst: limit.Attempts, Period: limit.Window},
 	}
 }
 
-// Login checks the captcha and password and issues a token.
-func (s *Sessions) Login(ctx context.Context, in LoginInput) (auth.Token, error) {
-	if err := s.throttle(ctx, "user:"+in.Username, "ip:"+in.ClientIP); err != nil {
+// Login checks the captcha and password. It returns a token, or a
+// challenge when the user has enrolled in MFA.
+func (s *Sessions) Login(ctx context.Context, in LoginInput) (LoginResult, error) {
+	res, userID, err := s.authenticate(ctx, in)
+	e := audit.Login{
+		Username: in.Username, UserID: userID, Success: err == nil,
+		ClientIP: in.ClientIP, UserAgent: in.UserAgent, At: time.Now(),
+	}
+	switch ae, ok := apperr.As(err); {
+	case ok:
+		e.Reason = ae.Reason
+	case err != nil:
+		e.Reason = "internal_error"
+	case res.MFARequired:
+		e.Reason = "mfa_required"
+	}
+	if rerr := s.recorder.RecordLogin(ctx, e); rerr != nil {
+		return LoginResult{}, errors.Join(err, rerr)
+	}
+	return res, err
+}
+
+// CompleteMFA finishes a sign-in with a TOTP or recovery code. The challenge
+// survives a wrong code until it expires, within the login throttle.
+func (s *Sessions) CompleteMFA(ctx context.Context, in MFAInput) (auth.Token, error) {
+	if err := s.throttle(ctx, "mfa:"+in.Challenge, "ip:"+in.ClientIP); err != nil {
 		return auth.Token{}, err
 	}
-	if err := s.captchas.Verify(ctx, in.CaptchaID, in.Captcha); err != nil {
+	userID, err := s.rdb.Get(ctx, challengeKey(in.Challenge)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return auth.Token{}, ErrMFAChallenge
+	}
+	if err != nil {
+		return auth.Token{}, fmt.Errorf("iam: read mfa challenge: %w", err)
+	}
+	if err := s.mfa.Verify(ctx, userID, in.Code, in.RecoveryCode); err != nil {
 		return auth.Token{}, err
 	}
-	u, err := s.store.UserByUsername(ctx, in.Username)
-	if errors.Is(err, ErrUserNotFound) {
-		// Spend the same time as a real comparison so response timing does
-		// not reveal which usernames exist.
-		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(in.Password))
-		return auth.Token{}, ErrBadCredentials
+	if err := s.rdb.Del(ctx, challengeKey(in.Challenge)).Err(); err != nil {
+		return auth.Token{}, fmt.Errorf("iam: drop mfa challenge: %w", err)
 	}
+	version, status, err := s.store.AuthState(ctx, userID)
 	if err != nil {
 		return auth.Token{}, err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
-		return auth.Token{}, ErrBadCredentials
-	}
-	if u.Status != StatusActive {
+	if status != StatusActive {
 		return auth.Token{}, ErrUserDisabled
 	}
-	return s.issuer.Issue(u.ID, u.AuthVersion)
+	return s.issuer.Issue(userID, version)
 }
 
 // Logout revokes every token of the user.
@@ -99,7 +155,7 @@ func (s *Sessions) Logout(ctx context.Context, userID int64) error {
 	if err := s.store.BumpAuthVersion(ctx, userID); err != nil {
 		return err
 	}
-	return s.forget(ctx, userID)
+	return s.cache.forget(ctx, userID)
 }
 
 // Refresh issues a new token at the user's current version. The caller has
@@ -139,34 +195,61 @@ func (s *Sessions) Me(ctx context.Context, userID int64) (Me, error) {
 
 // AuthVersion implements auth.VersionSource with a short Redis cache.
 func (s *Sessions) AuthVersion(ctx context.Context, userID int64) (int64, bool, error) {
-	key := authStateKey(userID)
-	vals, err := s.rdb.HMGet(ctx, key, "version", "active").Result()
-	if err == nil && vals[0] != nil && vals[1] != nil {
-		v, verr := strconv.ParseInt(fmt.Sprint(vals[0]), 10, 64)
-		if verr == nil {
-			return v, fmt.Sprint(vals[1]) == "1", nil
-		}
+	if v, active, ok := s.cache.get(ctx, userID); ok {
+		return v, active, nil
 	}
 	version, status, err := s.store.AuthState(ctx, userID)
 	if err != nil {
 		return 0, false, err
 	}
 	active := status == StatusActive
-	pipe := s.rdb.TxPipeline()
-	pipe.HSet(ctx, key, "version", version, "active", boolDigit(active))
-	pipe.Expire(ctx, key, authStateTTL)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, false, fmt.Errorf("iam: cache auth state: %w", err)
+	if err := s.cache.put(ctx, userID, version, active); err != nil {
+		return 0, false, err
 	}
 	return version, active, nil
 }
 
-// forget drops the cached auth state so the next request reads the database.
-func (s *Sessions) forget(ctx context.Context, userID int64) error {
-	if err := s.rdb.Del(ctx, authStateKey(userID)).Err(); err != nil {
-		return fmt.Errorf("iam: drop auth state: %w", err)
+// authenticate does the work of Login and reports the user it resolved,
+// if any, for the audit trail.
+func (s *Sessions) authenticate(ctx context.Context, in LoginInput) (LoginResult, *int64, error) {
+	if err := s.throttle(ctx, "user:"+in.Username, "ip:"+in.ClientIP); err != nil {
+		return LoginResult{}, nil, err
 	}
-	return nil
+	if err := s.captchas.Verify(ctx, in.CaptchaID, in.Captcha); err != nil {
+		return LoginResult{}, nil, err
+	}
+	u, err := s.store.UserByUsername(ctx, in.Username)
+	if errors.Is(err, ErrUserNotFound) {
+		// Spend the same time as a real comparison so response timing does
+		// not reveal which usernames exist.
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(in.Password))
+		return LoginResult{}, nil, ErrBadCredentials
+	}
+	if err != nil {
+		return LoginResult{}, nil, err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)) != nil {
+		return LoginResult{}, &u.ID, ErrBadCredentials
+	}
+	if u.Status != StatusActive {
+		return LoginResult{}, &u.ID, ErrUserDisabled
+	}
+	enrolled, err := s.mfa.Enabled(ctx, u.ID)
+	if err != nil {
+		return LoginResult{}, &u.ID, err
+	}
+	if enrolled {
+		challenge := randomToken()
+		if err := s.rdb.Set(ctx, challengeKey(challenge), u.ID, challengeTTL).Err(); err != nil {
+			return LoginResult{}, &u.ID, fmt.Errorf("iam: store mfa challenge: %w", err)
+		}
+		return LoginResult{MFARequired: true, Challenge: challenge, ExpiresIn: int(challengeTTL.Seconds())}, &u.ID, nil
+	}
+	tok, err := s.issuer.Issue(u.ID, u.AuthVersion)
+	if err != nil {
+		return LoginResult{}, &u.ID, err
+	}
+	return LoginResult{Token: &tok}, &u.ID, nil
 }
 
 func (s *Sessions) throttle(ctx context.Context, keys ...string) error {
@@ -182,13 +265,12 @@ func (s *Sessions) throttle(ctx context.Context, keys ...string) error {
 	return nil
 }
 
-func authStateKey(userID int64) string { return "iam:auth:" + strconv.FormatInt(userID, 10) }
+func challengeKey(c string) string { return "iam:mfa_challenge:" + c }
 
-func boolDigit(b bool) string {
-	if b {
-		return "1"
-	}
-	return "0"
+func randomToken() string {
+	var b [24]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never returns an error
+	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
 // dummyHash is a bcrypt hash of a discarded random secret, compared against

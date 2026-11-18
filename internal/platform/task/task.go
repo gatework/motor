@@ -37,7 +37,7 @@ func NewServer(cfg config.Config, log *slog.Logger) *asynq.Server {
 		Concurrency:     cfg.Worker.Concurrency,
 		Queues:          cfg.Worker.Queues,
 		ShutdownTimeout: cfg.Shutdown.Timeout,
-		Logger:          Logger{log: log},
+		Logger:          NewLogger(log),
 		LogLevel:        asynq.WarnLevel,
 		ErrorHandler: asynq.ErrorHandlerFunc(func(ctx context.Context, t *asynq.Task, err error) {
 			id, _ := asynq.GetTaskID(ctx)
@@ -76,6 +76,11 @@ func Observe(log *slog.Logger) asynq.MiddlewareFunc {
 // Logger adapts slog to asynq's logger interface.
 type Logger struct {
 	log *slog.Logger
+}
+
+// NewLogger returns an asynq logger that writes to log.
+func NewLogger(log *slog.Logger) Logger {
+	return Logger{log: log}
 }
 
 // Debug implements asynq.Logger.
