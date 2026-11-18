@@ -15,6 +15,7 @@ import (
 	"github.com/gatework/motor/internal/deploy"
 	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/diagnostic"
+	"github.com/gatework/motor/internal/wireless"
 )
 
 // network holds the network domains' services and handlers.
@@ -27,12 +28,14 @@ type network struct {
 
 	diagnostics *diagnostic.Service
 	deployer    *deploy.Runner
+	wireless    *wireless.Runner
 
 	deviceHandler     *device.Handler
 	circuitHandler    *circuit.Handler
 	accessHandler     *access.Handler
 	diagnosticHandler *diagnostic.Handler
 	deployHandler     *deploy.Handler
+	wirelessHandler   *wireless.Handler
 }
 
 func (a *App) buildNetwork() error {
@@ -64,6 +67,14 @@ func (a *App) buildNetwork() error {
 		MaxTargets: a.cfg.Deploy.MaxTargets, MaxScriptBytes: a.cfg.Deploy.MaxScriptBytes,
 	})
 	n.deployer = deploy.NewRunner(deployments, n.leases, deploy.ConnectorDialer(), a.log)
+
+	w := a.cfg.Wireless
+	wsvc := wireless.NewService(a.db, a.tasks, n.devices, n.connections, wireless.Config{
+		CollectTimeout: w.CollectTimeout, CommandTimeout: w.CommandTimeout, MaxOutputBytes: w.MaxOutputBytes,
+		Interval: w.Interval, StaleAfter: w.StaleAfter, APUsername: w.APUsername, APPassword: w.APPassword,
+	})
+	n.wireless = wireless.NewRunner(wsvc, n.connections, n.leases, wireless.ConnectorDialer(), a.log)
+	n.wirelessHandler = wireless.NewHandler(wsvc)
 
 	n.deviceHandler = device.NewHandler(n.devices, device.NewGroups(a.db), n.syncer)
 	n.diagnosticHandler = diagnostic.NewHandler(n.diagnostics)

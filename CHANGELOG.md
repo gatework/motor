@@ -30,3 +30,6 @@ All notable changes to this project are documented here. The format follows
 - Configuration deployment: drafts, schedules, idempotent creation, per-target
   tasks with durable write intent and receipts, quarantine on uncertain
   outcomes, safe retry and cancellation.
+- Wireless controllers (go-wireless): read-only collection of APs, radios,
+  BSSes and clients with per-dimension coverage, health analysis, AP
+  metadata import and export.

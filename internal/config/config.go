@@ -29,6 +29,20 @@ type Config struct {
 	Device     Device     `mapstructure:"device"`
 	Deploy     Deploy     `mapstructure:"deploy"`
 	Diagnostic Diagnostic `mapstructure:"diagnostic"`
+	Wireless   Wireless   `mapstructure:"wireless"`
+}
+
+// Wireless configures read-only wireless controller collection. Zero
+// durations take the package defaults; Interval 0 disables periodic
+// collection. AP credentials are secrets: environment only.
+type Wireless struct {
+	CollectTimeout time.Duration `mapstructure:"collect_timeout"`
+	CommandTimeout time.Duration `mapstructure:"command_timeout"`
+	MaxOutputBytes int64         `mapstructure:"max_output_bytes"`
+	Interval       time.Duration `mapstructure:"interval"`
+	StaleAfter     time.Duration `mapstructure:"stale_after"`
+	APUsername     string        `mapstructure:"ap_username"`
+	APPassword     string        `mapstructure:"ap_password"`
 }
 
 // Deploy configures configuration deployment. It is off unless enabled.
@@ -232,6 +246,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("deploy.target_timeout", 10*time.Minute)
 	v.SetDefault("deploy.max_targets", 100)
 	v.SetDefault("deploy.max_script_bytes", 64<<10)
+	v.SetDefault("wireless.collect_timeout", 15*time.Minute)
+	v.SetDefault("wireless.command_timeout", 3*time.Minute)
+	v.SetDefault("wireless.max_output_bytes", 16<<20)
+	v.SetDefault("wireless.interval", time.Duration(0))
+	v.SetDefault("wireless.stale_after", 36*time.Hour)
+	v.SetDefault("wireless.ap_username", "")
+	v.SetDefault("wireless.ap_password", "")
 	v.SetDefault("diagnostic.name", "motor")
 	v.SetDefault("diagnostic.public_host", "")
 	v.SetDefault("diagnostic.server_ports", []int{5201, 5202, 5203, 5204})

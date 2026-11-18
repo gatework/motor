@@ -26,6 +26,7 @@ import (
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/upload"
 	"github.com/gatework/motor/internal/system"
+	"github.com/gatework/motor/internal/wireless"
 	"github.com/gatework/motor/migrations"
 )
 
@@ -120,6 +121,7 @@ func Catalog() []authz.Permission {
 	catalog = append(catalog, access.Permissions()...)
 	catalog = append(catalog, diagnostic.Permissions()...)
 	catalog = append(catalog, deploy.Permissions()...)
+	catalog = append(catalog, wireless.Permissions()...)
 	return catalog
 }
 

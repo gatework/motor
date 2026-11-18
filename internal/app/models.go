@@ -9,6 +9,7 @@ import (
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/system"
+	"github.com/gatework/motor/internal/wireless"
 )
 
 // Models lists every GORM model. A test checks each against the migrated
@@ -24,5 +25,7 @@ func Models() []any {
 		&access.ConnectionSetting{}, &access.Lease{}, &access.FabricLock{},
 		&diagnostic.Run{},
 		&deploy.Deployment{}, &deploy.Target{}, &deploy.Receipt{}, &deploy.Event{},
+		&wireless.Collection{}, &wireless.Coverage{}, &wireless.AccessPoint{},
+		&wireless.Radio{}, &wireless.BSS{}, &wireless.Client{},
 	}
 }

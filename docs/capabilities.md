@@ -118,17 +118,16 @@ Legacy prefix `network-fabrics`, new prefix `fabrics`. Keys
 
 ## Wireless (wireless) — phase 6
 
-Legacy prefix `network-wireless`, new prefix `wireless`. Keys
-`network:wireless:{list,query,collect,edit,import,export}`.
+Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export}`. Read-only: motor never writes to controllers.
 
-| Area | Legacy | Status |
+| Area | New | Status |
 |---|---|---|
-| Controllers | `controllers`, `controllers/:id`, `:id/analysis` | todo |
-| Resources | `:id/{access-points,radios,bsses,clients}`, `clients`, `clients/:id`, `access-points/:id` | todo |
-| Metadata | `access-points/:id/management`, `access-points/:id/neighbor`, `imports/{preview,commit}` | todo |
-| Collection | `:id/collections` (+POST, `:id`) → task `wireless:collect` | todo |
-| Export | `:id/exports/:kind` (CSV) | todo |
-| Lookups | `groups`, `switches` | todo |
+| Controllers | `wireless/controllers`, `wireless/controllers/:id`, `wireless/controllers/:id/analysis` | done |
+| Resources | `wireless/controllers/:id/{access-points,radios,bsses,clients}`, `wireless/clients`, `wireless/clients/:id`, `wireless/access-points/:id` | done |
+| Metadata | `PUT wireless/access-points/:id/management`, `PUT wireless/access-points/:id/neighbor`, `POST wireless/imports/{preview,commit}` | done |
+| Collection | `wireless/controllers/:id/collections` (+POST, `/:collectionId`) → tasks `wireless:collect`, periodic `wireless:schedule`, `wireless:recover` | done |
+| Export | `wireless/controllers/:id/exports/:kind` (aps, radios, bsses, clients; CSV) | done |
+| Lookups | `wireless/groups`, `wireless/switches` | done |
 
 ## Background work
 
