@@ -109,3 +109,26 @@ standard leaf to target leaves, each target bound to an immutable go-vxlan
 execution plan. Executed like a deployment: write intent, receipts, uncertain
 outcome quarantines the device; the first target that fails stops the rest.
 _Avoid_: delivery, work order
+
+## Firewall
+
+**Firewall instance**:
+One firewall as motor analyses it: an inventory device (or an offline-only
+entry) with its vendor, protected zones and networks, in one **domain**.
+
+**Domain**:
+A set of firewall instances that traffic can cross; analyses run over the
+current snapshots of one domain.
+
+**Snapshot**:
+One parsed configuration of an instance, stored as a file named by its
+revision under the snapshot directory and projected into PostgreSQL for
+browsing. Only a complete parse or a live capture becomes current.
+
+**Analysis**:
+The evaluation of a saved access request against a domain's current
+snapshots, producing a verdict per request row.
+
+**Draft**:
+Policy changes designed from an analysis's gaps, for review. motor never
+pushes a draft to a device.

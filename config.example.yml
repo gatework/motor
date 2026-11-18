@@ -45,3 +45,19 @@ diagnostic:
   max_concurrent: 4
   rate_limit: 30
   rate_window: 10m
+wireless:
+  collect_timeout: 15m
+  interval: 0s           # periodic collection off; e.g. 30m to enable
+  stale_after: 36h       # AP credentials via MOTOR_WIRELESS_AP_USERNAME / _AP_PASSWORD
+fabric:
+  changes_enabled: false
+  collect_parallel: 4
+  device_timeout: 5m
+  max_change_targets: 50
+firewall:
+  snapshot_dir: data/firewall   # mount persistently
+  max_config_bytes: 16777216
+  max_request_rows: 1000
+  max_collection_targets: 100
+  collect_timeout: 5m
+  analysis_timeout: 5m

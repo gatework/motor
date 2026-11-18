@@ -58,6 +58,7 @@ func (a *App) Handler() (http.Handler, error) {
 	a.net.deployHandler.Register(authed, a.guard)
 	a.net.wirelessHandler.Register(authed, a.guard)
 	a.net.fabricHandler.Register(authed, a.guard)
+	a.net.firewallHandler.Register(authed, a.guard)
 	return r, nil
 }
 

@@ -91,30 +91,30 @@ rules become permission keys; GET-for-write disappears.
 
 ## Firewall (firewall) — phase 5
 
-Legacy prefix `network-firewall`, new prefix `firewalls`. Permission keys
-`network:firewall:{list,query,import,edit,design,collect,connection}`.
+Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collect}`. Analysis only: designs are for review and are never pushed.
 
-| Area | Legacy | Status |
+| Area | New | Status |
 |---|---|---|
-| Inventory | `devices`, `options`, `domains` (+POST/PUT), `instances` (+POST, `:id`, `settings`, `coverage`) | todo |
-| Collection | `collection-batches` (+POST, `:id`, `:id/cancel`) → task `firewall:collect` | todo |
-| Import | `instances/:id/imports` (+POST), `imports/:id`, `imports/:id/cancel` → task `firewall:import` | todo |
-| Snapshot browse | `instances/:id/snapshots`, `snapshots/:id/objects/:kind[/:objectId[/references]]` | todo |
-| Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id[/cancel]` → task `firewall:analyze` | todo |
-| Design | `drafts` (+`:id`, `:id/reanalyze`) → task `firewall:design` | todo |
+| Inventory | `firewalls/options`, `firewalls/domains` (+POST, PUT/DELETE `:id?version=`), `firewalls/instances` (+POST, `:id`, PUT/DELETE), `instances/:id/{settings,coverage}` | done |
+| Collection | `firewalls/collections` (+POST `{requestKey, kind: login_test|capture, instanceIds}`), `collections/:id`, `collections/:id/cancel` → task `firewall:collect` | done |
+| Import | `firewalls/instances/:id/imports` (+POST), `imports/:id`, `imports/:id/cancel` → task `firewall:import` | done |
+| Snapshot browse | `instances/:id/snapshots`, `snapshots/:id`, `snapshots/:id/objects/:kind`, `objects/:id`, `objects/:id/references` | done |
+| Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id`, `analyses/:id/cancel` → task `firewall:analyze` | done |
+| Design | `drafts` (+`:id`, `:id/reanalyze`, `:id/cancel`) → task `firewall:design` | done |
+| Recovery | periodic `firewall:recover` | done |
+| Legacy `devices`, `devices/:id/connection` | now `devices` and `devices/:id/connection` | moved to device/access |
 
 ## Fabric (fabric) — phase 6
 
-Legacy prefix `network-fabrics`, new prefix `fabrics`. Keys
-`network:fabric:{list,query,edit,collect,preview,execute}`.
+Prefix `fabrics`. Keys `network:fabric:{list,query,edit,collect,preview,execute}`. Change execution is off unless `fabric.changes_enabled`.
 
-| Area | Legacy | Status |
+| Area | New | Status |
 |---|---|---|
-| Fabrics | list, `:id`, `:id/settings`, `:id/{nodes,segments,vpc-groups,findings,assessments}` | todo |
-| Membership | `rules` (+PUT, `preview`), `members`, `members/:deviceId` | todo |
-| Endpoints | `endpoints` | todo |
-| Collection | `:id/collections` (+POST), `collections/:id` → task `fabric:collect` | todo |
-| Change | `:id/changes` (+POST preview), `:id/change-candidates`, `changes/:id[/execute,/cancel]` → task `fabric:change` | todo |
+| Fabrics | `GET/POST fabrics`, `GET/PUT/DELETE fabrics/:id` (settings are part of PUT), `fabrics/:id/{nodes,segments,vpc-groups,findings,assessments}` | done |
+| Membership | `fabrics/rules` (+PUT, `rules/preview`), `fabrics/members`, `PUT fabrics/members/:deviceId` | done |
+| Endpoints | `fabrics/endpoints` | done |
+| Collection | `fabrics/:id/collections` (+POST), `fabrics/collections/:collectionId` → task `fabric:collect`, periodic `fabric:schedule` | done |
+| Change | `fabrics/:id/change-candidates`, `fabrics/:id/changes` (+POST preview), `fabrics/changes/:changeId` (+`/execute`, `/cancel`) → task `fabric:change`, periodic `fabric:recover` | done |
 
 ## Wireless (wireless) — phase 6
 
@@ -135,9 +135,9 @@ Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export
 |---|---|
 | inventory sync worker (DB claim) | task `device:sync`, unique per process |
 | delivery runner (DB claim + device lease) | task `deploy:target` on queue `critical` |
-| firewall offline worker, collection worker | tasks `firewall:{import,analyze,design,collect,project}` |
-| fabric worker (schedule + collection + change) | scheduler entries + tasks `fabric:{collect,change}` |
-| wireless worker | task `wireless:collect` |
+| firewall offline worker, collection worker | tasks `firewall:{import,collect,analyze,design}`, periodic `firewall:recover` |
+| fabric worker (schedule + collection + change) | tasks `fabric:{collect,change}`, periodic `fabric:{schedule,recover}` |
+| wireless worker | task `wireless:collect`, periodic `wireless:{schedule,recover}` |
 | cron scheduler with DB leader lease | asynq scheduler with `PeriodicTaskConfigProvider` over `job` |
 | per-module lease sweeps | periodic task `access:sweep` |
 | Redis-stream audit queue | synchronous insert (operation log) or task `audit:write` |

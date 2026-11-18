@@ -16,6 +16,7 @@ import (
 	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/diagnostic"
 	"github.com/gatework/motor/internal/fabric"
+	"github.com/gatework/motor/internal/firewall"
 	"github.com/gatework/motor/internal/wireless"
 )
 
@@ -31,6 +32,7 @@ type network struct {
 	deployer    *deploy.Runner
 	wireless    *wireless.Runner
 	fabric      *fabric.Runner
+	firewall    *firewall.Runner
 
 	deviceHandler     *device.Handler
 	circuitHandler    *circuit.Handler
@@ -39,6 +41,7 @@ type network struct {
 	deployHandler     *deploy.Handler
 	wirelessHandler   *wireless.Handler
 	fabricHandler     *fabric.Handler
+	firewallHandler   *firewall.Handler
 }
 
 func (a *App) buildNetwork() error {
@@ -86,6 +89,16 @@ func (a *App) buildNetwork() error {
 	})
 	n.fabric = fabric.NewRunner(fabrics, n.leases, fabric.ConnectorDialer(), a.log)
 	n.fabricHandler = fabric.NewHandler(fabrics)
+
+	fw := a.cfg.Firewall
+	firewalls := firewall.NewService(a.db, a.tasks, asynq.NewInspectorFromRedisClient(a.rdb), n.devices, firewall.Config{
+		SnapshotDir: fw.SnapshotDir, MaxConfigBytes: fw.MaxConfigBytes, MaxRequestRows: fw.MaxRequestRows,
+		MaxCollectionTargets: fw.MaxCollectionTargets, CollectTimeout: fw.CollectTimeout, AnalysisTimeout: fw.AnalysisTimeout,
+	})
+	if n.firewall, err = firewall.NewRunner(firewalls, n.connections, n.leases, firewall.ConnectorDialer(), a.log); err != nil {
+		return fmt.Errorf("app: %w", err)
+	}
+	n.firewallHandler = firewall.NewHandler(firewalls)
 
 	n.deviceHandler = device.NewHandler(n.devices, device.NewGroups(a.db), n.syncer)
 	n.diagnosticHandler = diagnostic.NewHandler(n.diagnostics)

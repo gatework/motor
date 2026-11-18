@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	github.com/casbin/casbin/v3 v3.8.1
+	github.com/gatework/firemon v0.2.1
 	github.com/gatework/go-netdisco v0.1.2
 	github.com/gatework/go-netops v0.4.2
 	github.com/gatework/go-vxlan v0.5.1
@@ -49,6 +50,7 @@ require (
 	github.com/gabriel-vasile/mimetype v1.4.12 // indirect
 	github.com/gatework/go-expect v0.6.2 // indirect
 	github.com/gatework/parser v0.2.2 // indirect
+	github.com/gatework/set v0.1.0 // indirect
 	github.com/gin-contrib/sse v1.1.0 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/go-playground/locales v0.14.1 // indirect

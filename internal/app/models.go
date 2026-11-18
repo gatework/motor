@@ -7,6 +7,7 @@ import (
 	"github.com/gatework/motor/internal/device"
 	"github.com/gatework/motor/internal/diagnostic"
 	"github.com/gatework/motor/internal/fabric"
+	"github.com/gatework/motor/internal/firewall"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/system"
@@ -16,7 +17,7 @@ import (
 // Models lists every GORM model. A test checks each against the migrated
 // schema, so a model and its table cannot drift apart unnoticed.
 func Models() []any {
-	return []any{
+	models := []any{
 		&iam.User{}, &iam.Role{}, &iam.UserRole{}, &iam.PermissionNode{}, &iam.RolePermission{},
 		&iam.Department{}, &iam.Post{}, &iam.UserMFA{}, &iam.RecoveryCode{},
 		&system.Dictionary{}, &system.Entry{}, &system.Setting{}, &system.LoginLog{}, &system.OperationLog{},
@@ -32,4 +33,5 @@ func Models() []any {
 		&fabric.Collection{}, &fabric.CollectionTarget{}, &fabric.Assessment{}, &fabric.Finding{},
 		&fabric.Change{}, &fabric.ChangeTarget{}, &fabric.Receipt{},
 	}
+	return append(models, firewall.Models()...)
 }

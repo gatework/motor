@@ -98,6 +98,7 @@ func newApp(t *testing.T) http.Handler {
 		HTTP:     config.HTTP{UploadDir: t.TempDir(), UploadMaxBytes: 1 << 20},
 		Device:   config.Device{HostKeyPolicy: "strict"},
 		Deploy:   config.Deploy{TargetTimeout: time.Minute, MaxTargets: 10, MaxScriptBytes: 1024},
+		Firewall: config.Firewall{SnapshotDir: t.TempDir()},
 	}
 	a, err := app.New(t.Context(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {

@@ -33,3 +33,9 @@ All notable changes to this project are documented here. The format follows
 - Wireless controllers (go-wireless): read-only collection of APs, radios,
   BSSes and clients with per-dimension coverage, health analysis, AP
   metadata import and export.
+- VXLAN/EVPN fabrics (go-vxlan): membership rules, scheduled collection under
+  a fabric lock, assessment findings, segment and vPC views, endpoint search,
+  and previewed incremental changes executed with the deploy safety model.
+- Firewalls (firemon): domains and instances, SSH capture and offline import
+  into snapshots, object browsing with references, policy analysis across a
+  domain, and change drafts for review.
