@@ -9,6 +9,7 @@ declared:
   - ./internal/deploy
   - ./internal/device
   - ./internal/diagnostic
+  - ./internal/fabric
   - ./internal/iam
   - ./internal/job
   - ./internal/system
@@ -30,11 +31,11 @@ declared:
 rules:
   - name: the entrypoint only wires the command line
     packages: [./cmd/...]
-    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
+    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/fabric]
 
   - name: infrastructure never depends on business domains or wiring
     packages: [./internal/platform/...]
-    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
+    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/fabric]
 
   - name: configuration is a leaf
     packages: [./internal/config]
@@ -50,11 +51,11 @@ rules:
 
   - name: the inventory is the network kernel and depends on no other network domain
     packages: [./internal/device]
-    deny: [./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy]
+    deny: [./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/fabric]
 
   - name: device access serves deployments, never the reverse
     packages: [./internal/access]
-    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic]
+    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/fabric]
 
   - name: diagnostics touch no device and no other network domain
     packages: [./internal/diagnostic]
@@ -63,3 +64,7 @@ rules:
   - name: circuits do not depend on device access
     packages: [./internal/circuit]
     deny: [./internal/access]
+
+  - name: fabrics reach devices only through inventory and device access
+    packages: [./internal/fabric]
+    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/firewall, ./internal/wireless, ./internal/app, ./internal/cli]

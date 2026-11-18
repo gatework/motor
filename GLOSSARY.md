@@ -59,3 +59,34 @@ discovered devices automatically.
 **Circuit**:
 A leased line between an A end and a Z end, each bound to a Zabbix host and
 its traffic items.
+
+## Fabric
+
+**Fabric**:
+A VXLAN/EVPN fabric of Cisco NX-OS leaves, borders and spines, normally one
+per site. Operators create fabrics; roles come from the inventory
+classification (`leaf_switch`, `border_switch`, `spine_switch`).
+
+**Membership rule**:
+A case-insensitive name pattern that assigns fabric-role devices to a fabric.
+Rules are saved as one versioned set; a device matched by two fabrics is a
+conflict and joins neither. An operator may pin a device manually.
+_Avoid_: grouping rule (device groups have markers)
+
+**Observation**:
+The latest usable evidence of one collection dimension of one device. A
+failed attempt never erases it; evidence whose last attempt failed or that
+is older than twice its interval cannot vouch for the present.
+_Avoid_: snapshot (a go-vxlan snapshot is one collection's raw result)
+
+**Assessment**:
+The result of go-vxlan rules over a fabric's observations. History keeps
+only distinct results; an assessment is complete only when every rule ran
+over every member.
+
+**Fabric change**:
+An increment (`svi_gateway_add`, `vlan_vni_add`, `svi_acl`) copied from a
+standard leaf to target leaves, each target bound to an immutable go-vxlan
+execution plan. Executed like a deployment: write intent, receipts, uncertain
+outcome quarantines the device; the first target that fails stops the rest.
+_Avoid_: delivery, work order
