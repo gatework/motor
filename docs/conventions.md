@@ -126,7 +126,7 @@ enforces that `platform` never imports a domain and that nothing imports `cli`.
   `analysis` (firewall analysis and design), `low` (sweeps, housekeeping).
 - Periodic work is declared through the asynq scheduler in the worker role,
   never with `time.Ticker` loops in the API process.
-- One documented exception: diagnostics (`internal/diagnostic`) run as
+- One documented exception: diagnostics (`internal/netops/diagnostic`) run as
   child processes of the API, because they are interactive, last at most
   two minutes and an iperf3 server must listen on the API host. Their state
   and output still live in PostgreSQL, so any replica can serve a poll or a

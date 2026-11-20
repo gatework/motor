@@ -20,7 +20,7 @@ Read before changing code:
   Use mainstream libraries; do not build in-house frameworks around them.
 - Package by business domain under `internal/`; infrastructure lives in
   `internal/platform/` and never imports a domain package.
-- `internal/circuit` is the reference module. New modules copy its file layout.
+- `internal/netops/circuit` is the reference module. New modules copy its file layout.
 - Dependencies are constructed in `internal/app` and injected. No `init()`
   registration, no package-level mutable state, no global DB.
 - Services never import gin. Handlers bind, call one service method, respond.

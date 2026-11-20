@@ -1,17 +1,17 @@
 package app
 
 import (
-	"github.com/gatework/motor/internal/access"
-	"github.com/gatework/motor/internal/circuit"
-	"github.com/gatework/motor/internal/deploy"
-	"github.com/gatework/motor/internal/device"
-	"github.com/gatework/motor/internal/diagnostic"
-	"github.com/gatework/motor/internal/fabric"
-	"github.com/gatework/motor/internal/firewall"
+	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/circuit"
+	"github.com/gatework/motor/internal/netops/deploy"
+	"github.com/gatework/motor/internal/netops/device"
+	"github.com/gatework/motor/internal/netops/diagnostic"
+	"github.com/gatework/motor/internal/netops/fabric"
+	"github.com/gatework/motor/internal/netops/firewall"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
 	"github.com/gatework/motor/internal/system"
-	"github.com/gatework/motor/internal/wireless"
+	"github.com/gatework/motor/internal/netops/wireless"
 )
 
 // Models lists every GORM model. A test checks each against the migrated
