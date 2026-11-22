@@ -2,7 +2,7 @@
 
 The legacy backend's HTTP surface (`go-admin/motor-backend`, HEAD `fb79f1a8`)
 and where each capability lives in this repository. Paths are under
-`/api/v1`. **Phase** is the implementation phase from the rewrite plan;
+`/api/v1`. Network resources use `/api/v1/netops` as their base. **Phase** is the implementation phase from the rewrite plan;
 **Status** is updated as work lands (`todo`, `done`, `dropped`).
 
 Legacy conventions replaced everywhere: mixed path styles become plural
@@ -29,12 +29,12 @@ rules become permission keys; GET-for-write disappears.
 | Legacy | New | Permission | Status |
 |---|---|---|---|
 | `sys-user` CRUD, `user/status`, `user/pwd/reset` | `users`, `users/:id`, `PUT users/:id/status`, `PUT users/:id/password`, `DELETE users` | `system:user:{list,query,create,edit,remove,reset}` | done |
-| `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id` (carries `permissions`), `roles/options`, `PUT roles/:id/status`, `DELETE roles` | `system:role:*` | done |
+| `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id` (carries `permissions`), `roles/options`, `PUT roles/:id/permissions`, `PUT roles/:id/status`, `DELETE roles` | `system:role:*` | done |
 | `roledatascope`, `roleDeptTreeselect/:id` | — | — | dropped (data scope) |
 | `menu` CRUD, `menurole` | `GET permissions` (tree; rows come from code via `motor seed`) | `system:permission:list` | done |
 | `dept` CRUD, `deptTree` | `departments` (tree), `POST departments`, `PUT/DELETE departments/:id` | `system:department:*` | done |
 | `post` CRUD | `posts`, `PUT posts/:id`, `DELETE posts` | `system:post:*` | done |
-| `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `dictionaries/:id/entries`, `dictionary-entries/:id`, `dictionary-options/:code` | `system:dictionary:*` | done |
+| `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `GET dictionaries/:id`, `dictionaries/:id/entries`, `dictionary-entries/:id`, `dictionary-options/:code` | `system:dictionary:*` | done |
 | `config` CRUD, `configKey/:key`, `set-config`, `app-config` | `GET settings`, `PUT settings/:key`, `GET public/settings` (keys are declared in code) | `system:setting:*` | done |
 | `public/uploadFile` | avatar upload only (`me/avatar`); files served under `/uploads` | authenticated | done |
 | `sys-api` | `GET system/routes` (read-only route catalogue) | `system:route:list` | done |
@@ -91,7 +91,7 @@ rules become permission keys; GET-for-write disappears.
 
 ## Firewall (firewall) — phase 5
 
-Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collect}`. Analysis only: designs are for review and are never pushed.
+Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collect}`. Online collection and backup imports share the registered device instance and its current snapshot. Convergence and migration use a pinned complete snapshot and produce review artifacts.
 
 | Area | New | Status |
 |---|---|---|
@@ -103,10 +103,14 @@ Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collec
 | Design | `drafts` (+`:id`, `:id/reanalyze`, `:id/cancel`) → task `firewall:design` | done |
 | Recovery | periodic `firewall:recover` | done |
 | Legacy `devices`, `devices/:id/connection` | now `devices` and `devices/:id/connection` | moved to device/access |
+| Device registration and zone bindings | `POST firewalls/instances` with `managementIp`, `name`, `vendor` and optional `cluster` and `clusterRole`. Reuses inventory by IP. `PUT firewalls/instances/:id/settings` sets `zoneBindings`. | done |
+| Convergence and migration | `GET/POST firewalls/snapshots/:id/lifecycle`, `GET firewalls/lifecycle/:id`, `POST firewalls/lifecycle/:id/cancel` | done |
 
 ## Fabric (fabric) — phase 6
 
-Prefix `fabrics`. Keys `network:fabric:{list,query,edit,collect,preview,execute}`. Change execution is off unless `fabric.changes_enabled`.
+Prefix `fabrics`. Keys `network:fabric:{list,query,edit,collect,preview,approve,execute}`. Change execution is off unless `fabric.changes_enabled`. A second operator approves the draft and its execution window. The API and worker both check the window before starting work.
+
+Fabric v0.3.0 uses typed observations and plans. Run a new collection and generate a new preview before executing plans made with the previous SDK. The available increments are VLAN/VNI mapping and SVI gateway addition. SVI ACL binding returns `acl_verification_unsupported` because the SDK cannot compare the referenced ACL rules and dependencies.
 
 | Area | New | Status |
 |---|---|---|
@@ -114,11 +118,11 @@ Prefix `fabrics`. Keys `network:fabric:{list,query,edit,collect,preview,execute}
 | Membership | `fabrics/rules` (+PUT, `rules/preview`), `fabrics/members`, `PUT fabrics/members/:deviceId` | done |
 | Endpoints | `fabrics/endpoints` | done |
 | Collection | `fabrics/:id/collections` (+POST), `fabrics/collections/:collectionId` → task `fabric:collect`, periodic `fabric:schedule` | done |
-| Change | `fabrics/:id/change-candidates`, `fabrics/:id/changes` (+POST preview), `fabrics/changes/:changeId` (+`/execute`, `/cancel`) → task `fabric:change`, periodic `fabric:recover` | done |
+| Change | `fabrics/:id/change-candidates`, `fabrics/:id/changes` (+POST preview), `fabrics/changes/:changeId` (+PUT `/approval`, POST `/execute` and `/cancel`) → task `fabric:change`, periodic `fabric:recover` | done |
 
 ## Wireless (wireless) — phase 6
 
-Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export}`. Read-only: motor never writes to controllers.
+Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export}`. Wireless v0.2.0 supplies the H3C controller decoder. Collections for other platforms report `unsupported_platform` and preserve earlier observations. Targeted AP LLDP reports the advertised name, chassis and port through the NetOps probe. New observations leave the remote management address, radio administrative state, and BSS state and client count unknown where the SDK omits them.
 
 | Area | New | Status |
 |---|---|---|
@@ -135,7 +139,7 @@ Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export
 |---|---|
 | inventory sync worker (DB claim) | task `device:sync`, unique per process |
 | delivery runner (DB claim + device lease) | task `deploy:target` on queue `critical` |
-| firewall offline worker, collection worker | tasks `firewall:{import,collect,analyze,design}`, periodic `firewall:recover` |
+| firewall offline worker, collection worker | tasks `firewall:{import,collect,analyze,design,lifecycle}`, periodic `firewall:recover` |
 | fabric worker (schedule + collection + change) | tasks `fabric:{collect,change}`, periodic `fabric:{schedule,recover}` |
 | wireless worker | task `wireless:collect`, periodic `wireless:{schedule,recover}` |
 | cron scheduler with DB leader lease | asynq scheduler with `PeriodicTaskConfigProvider` over `job` |

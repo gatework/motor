@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Use the published Fabric, Wireless, NetOps and Net Connector SDKs for
+  network operations. Update Firemon to use the same NetOps parser.
+
 ### Added
 
 - Project skeleton: configuration, PostgreSQL with goose migrations, Redis,

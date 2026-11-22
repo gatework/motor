@@ -11,8 +11,9 @@ internal/cli            cobra commands: serve, worker, migrate, seed, version
 internal/app            composition root: builds every dependency, mounts routes, registers task handlers
 internal/config         configuration struct, defaults, validation
 internal/platform/...   infrastructure shared by every domain (never imports a domain)
-internal/<domain>       one package per business domain: iam, system, job, device, circuit,
-                        access, diagnostic, deploy, firewall, fabric, wireless
+internal/{iam,system,job}  application domains
+internal/netops         assembles authenticated routes, tasks, schedules and permissions
+internal/netops/<domain>  device, access, circuit, diagnostic, deploy, firewall, fabric, wireless
 migrations              goose SQL migrations, embedded into the binary
 ```
 
@@ -41,11 +42,11 @@ enforces that `platform` never imports a domain and that nothing imports `cli`.
 
 - Packages: one short lowercase noun (`deploy`, `circuit`). No `utils`,
   `common`, `models`, `types`, `base`, `helpers`.
-- Tables: singular snake_case without prefixes (`circuit`, `deployment_target`).
+- Tables: plural snake_case, grouped by domain (`circuits`, `deployment_targets`).
   Casbin and goose own their tables (`casbin_rule`, `goose_db_version`).
 - Routes: plural kebab-case resources under `/api/v1`
-  (`/circuits/:id`, `/device-groups`). Actions that are not CRUD are
-  sub-resources with POST (`/deployments/:id/execute`).
+  (`/netops/circuits/:id`, `/netops/device-groups`). Actions that are not CRUD are
+  sub-resources with POST (`/netops/deployments/:id/execute`).
 - Permission keys: `module:resource:action`, for example
   `network:circuit:list`. The same key is checked by the backend and sent to
   the frontend.
@@ -68,7 +69,7 @@ enforces that `platform` never imports a domain and that nothing imports `cli`.
 - Idempotent creates of asynchronous work accept `requestKey` (UUID).
 - Bulk delete is `DELETE /things` with body `{"ids": [...]}`; single delete
   is `DELETE /things/:id`.
-- Handlers use `httpx.Bind*` helpers and `httpx.OK`, `httpx.Page`,
+- Handlers use `httpx.Bind*` helpers and `httpx.OK`, `httpx.Respond`,
   `httpx.Fail`. Never write `c.JSON` directly.
 
 ## 4. Errors
@@ -154,7 +155,8 @@ enforces that `platform` never imports a domain and that nothing imports `cli`.
 - Store and service tests run against PostgreSQL when
   `MOTOR_TEST_DATABASE_URL` is set and skip otherwise. Each test creates a
   fresh schema.
-- Device interaction is tested with go-expect's `expecttest` fake devices.
+- Device interaction is tested with net-connector's `connectortest` and
+  scripted test sessions.
 - Parsers and decoders get fuzz tests.
 
 ## 10. Configuration

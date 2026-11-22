@@ -96,16 +96,16 @@ _Avoid_: grouping rule (device groups have markers)
 The latest usable evidence of one collection dimension of one device. A
 failed attempt never erases it; evidence whose last attempt failed or that
 is older than twice its interval cannot vouch for the present.
-_Avoid_: snapshot (a go-vxlan snapshot is one collection's raw result)
+_Avoid_: snapshot (a Fabric snapshot holds the data read during one collection)
 
 **Assessment**:
-The result of go-vxlan rules over a fabric's observations. History keeps
-only distinct results; an assessment is complete only when every rule ran
-over every member.
+The result of Fabric checks over a fabric's observations. History keeps
+only distinct results. An assessment is complete when every required check
+ran with usable evidence from all relevant members.
 
 **Fabric change**:
 An increment (`svi_gateway_add`, `vlan_vni_add`, `svi_acl`) copied from a
-standard leaf to target leaves, each target bound to an immutable go-vxlan
+standard leaf to target leaves, each target bound to an immutable Fabric
 execution plan. Executed like a deployment: write intent, receipts, uncertain
 outcome quarantines the device; the first target that fails stops the rest.
 _Avoid_: delivery, work order
@@ -132,3 +132,20 @@ snapshots, producing a verdict per request row.
 **Draft**:
 Policy changes designed from an analysis's gaps, for review. motor never
 pushes a draft to a device.
+
+**Zone binding**:
+An operator-supplied association of address ranges with a security zone on
+a firewall instance. Applied alongside the networks inferred from its snapshot.
+
+**Convergence**:
+A review of one snapshot for redundant or risky configuration. A cleanup plan
+covers explicitly selected safe findings and is rendered only after Firemon
+verifies policy equivalence.
+
+**Migration**:
+Translation of one snapshot into another vendor's configuration, with explicit
+name mappings and per-item fidelity. The result is prepared for offline review.
+
+**Firewall cluster**:
+An HA group whose active instance represents the group in policy queries
+and designs. Each physical member retains its own configuration snapshots.

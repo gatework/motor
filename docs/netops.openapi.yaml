@@ -1,0 +1,268 @@
+openapi: 3.1.0
+info:
+  title: Motor network operator API
+  version: 1.0.0
+  description: Cross-domain activity, device capabilities, configuration comparison and deployment approval. Domain resource endpoints are listed in capabilities.md.
+servers:
+  - url: /api/v1/netops
+security:
+  - bearerAuth: []
+paths:
+  /runs:
+    get:
+      operationId: listMyRuns
+      description: Requires network:run:list. Only the caller's own runs whose domain read permission is currently granted are returned. Results are ordered by creation time descending.
+      parameters:
+        - {name: pageIndex, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 20}}
+        - {name: kind, in: query, schema: {$ref: '#/components/schemas/RunKind'}}
+        - {name: status, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Page of operator runs
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [list, count, pageIndex, pageSize]
+                        properties:
+                          list: {type: array, items: {$ref: '#/components/schemas/Run'}}
+                          count: {type: integer}
+                          pageIndex: {type: integer}
+                          pageSize: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /runs/{kind}/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {name: kind, in: path, required: true, schema: {$ref: '#/components/schemas/RunKind'}}
+    get:
+      operationId: getMyRun
+      responses:
+        '200':
+          description: Current status and chronologically ordered state transitions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        allOf:
+                          - {$ref: '#/components/schemas/Run'}
+                          - required: [events]
+                            properties:
+                              events:
+                                type: array
+                                items:
+                                  type: object
+                                  required: [id, recordedAt, status]
+                                  properties:
+                                    id: {type: integer}
+                                    recordedAt: {type: string, format: date-time}
+                                    status: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /runs/{kind}/{id}/cancel:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - name: kind
+        in: path
+        required: true
+        schema: {type: string, enum: [diagnostic, deployment, fabric.change, firewall.import, firewall.collection, firewall.analysis, firewall.draft]}
+    post:
+      operationId: cancelMyRun
+      description: Uses the owning domain's read and cancel permissions. Already-sent device commands cannot be recalled.
+      responses:
+        '200':
+          description: Cancellation processed by the domain
+          content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}
+        default: {$ref: '#/components/responses/Failure'}
+  /devices/{id}/capabilities:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getDeviceCapabilities
+      description: Requires network:device:query. Actions are filtered by caller permission. Readiness is observed at query time. Execution rechecks leases, identity and approval.
+      responses:
+        '200':
+          description: Effective profile and permitted actions
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [deviceId,profile,profileSource,actions]
+                        properties:
+                          deviceId: {type: integer}
+                          profile: {type: string}
+                          profileSource: {enum: [manual,inferred,'']}
+                          actions:
+                            type: array
+                            items:
+                              type: object
+                              required: [action,available]
+                              properties:
+                                action: {enum: [editInventory,configureConnection,prepareDeployment]}
+                                available: {type: boolean}
+                                reason: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /configurations/compare:
+    post:
+      operationId: compareConfigurations
+      description: Requires network:device:query. The combined JSON body limit is 2 MiB. Input is processed in memory; recognized secret syntax is masked in the output.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dialect,before,after]
+              properties:
+                dialect: {enum: [cisco,comware]}
+                before: {type: string}
+                after: {type: string}
+      responses:
+        '200':
+          description: Normalized structural and unified differences
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [changed,exact,added,removed,changes,unified]
+                        properties:
+                          changed: {type: boolean}
+                          exact: {type: boolean}
+                          added: {type: integer}
+                          removed: {type: integer}
+                          unified: {type: string}
+                          changes:
+                            type: [array,'null']
+                            items:
+                              type: object
+                              required: [kind,line,path]
+                              properties:
+                                kind: {enum: [added,removed,changed]}
+                                line: {type: string}
+                                path: {type: [array,'null'],items: {type: string}}
+                                block: {type: array,items: {type: string}}
+                                line_a: {type: integer}
+                                line_b: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /deployments/{id}/approval:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      operationId: approveDeployment
+      description: Requires network:deploy:approve. Approver must differ from creator and latest editor. Approval is invalidated by edits. Execution can begin from windowStart inclusive until windowEnd exclusive.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version,windowStart,windowEnd]
+              properties:
+                version: {type: integer,minimum: 1}
+                windowStart: {type: string,format: date-time}
+                windowEnd: {type: string,format: date-time}
+      responses:
+        '200':
+          description: Updated deployment revision
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [id,version,status,approvedBy,windowStart,windowEnd]
+                        properties:
+                          id: {type: integer}
+                          version: {type: integer}
+                          status: {enum: [draft,scheduled]}
+                          approvedBy: {type: integer}
+                          lastEditorId: {type: [integer,'null']}
+                          windowStart: {type: string,format: date-time}
+                          windowEnd: {type: string,format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/changes/{changeId}/approval:
+    parameters:
+      - {name: changeId, in: path, required: true, schema: {type: integer, minimum: 1, format: int64}}
+    put:
+      operationId: approveFabricChange
+      description: Requires network:fabric:approve. A user other than the creator approves the current draft revision. The execution window includes its start and excludes its end. The worker cancels pending targets if it starts after the window closes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, windowStart, windowEnd]
+              properties:
+                version: {type: integer, minimum: 1}
+                windowStart: {type: string, format: date-time}
+                windowEnd: {type: string, format: date-time}
+      responses:
+        '200':
+          description: Approved draft with incremented version
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [id, version, status, approvedBy, windowStart, windowEnd]
+                        properties:
+                          id: {type: integer}
+                          version: {type: integer}
+                          status: {const: draft}
+                          approvedBy: {type: integer}
+                          windowStart: {type: string, format: date-time}
+                          windowEnd: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+components:
+  securitySchemes:
+    bearerAuth: {type: http,scheme: bearer,bearerFormat: JWT}
+  parameters:
+    ID: {name: id,in: path,required: true,schema: {type: integer,minimum: 1,format: int64}}
+  schemas:
+    Envelope:
+      type: object
+      required: [requestId,code,msg]
+      properties:
+        requestId: {type: string}
+        code: {type: integer}
+        msg: {type: string}
+        reason: {type: string}
+    RunKind:
+      type: string
+      enum: [diagnostic,deployment,fabric.change,fabric.collection,wireless.collection,firewall.import,firewall.collection,firewall.analysis,firewall.draft]
+    Run:
+      type: object
+      required: [id,kind,status,createdAt,finishedAt]
+      properties:
+        id: {type: integer}
+        kind: {$ref: '#/components/schemas/RunKind'}
+        status: {type: string}
+        createdAt: {type: string,format: date-time}
+        finishedAt: {type: [string,'null'],format: date-time}
+  responses:
+    Failure:
+      description: HTTP status equals code. Branch on reason. Version conflicts use 409, unauthorized operations use 403, absent or inaccessible owned records use 404.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Envelope'}
+              - required: [reason]

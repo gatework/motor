@@ -4,7 +4,11 @@ What motor-ui changes to talk to this backend instead of the legacy one.
 `docs/capabilities.md` maps every endpoint; this page lists the rules that
 apply everywhere.
 
-## Unchanged
+## Network operations
+
+Network requests use `/api/v1/netops`. Session, IAM, system and jobs are mounted under `/api/v1`. The OpenAPI document in `docs/netops.openapi.yaml` describes the cross-domain activity feed, configuration comparison and raw-script approval.
+
+## Shared response conventions
 
 - Envelope `{requestId, code, msg, data}`; `code === 200` is success.
   `lib/http.ts` keeps unwrapping `data` and turning other codes into
