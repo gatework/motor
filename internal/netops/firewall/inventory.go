@@ -11,6 +11,7 @@ import (
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
+	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
 )
@@ -29,14 +30,17 @@ type DomainView struct {
 	InstanceCount int `json:"instanceCount"`
 }
 
-// InstanceInput registers an inventory firewall. An empty vendor is
+// InstanceInput registers an inventory or offline firewall. An empty vendor for a device is
 // inferred from inventory; a zero domain is the default domain.
 type InstanceInput struct {
-	DeviceID int64  `json:"deviceId" binding:"required,gt=0"`
-	DomainID int64  `json:"domainId" binding:"min=0"`
-	Name     string `json:"name" binding:"max=160"`
-	Vendor   string `json:"vendor" binding:"omitempty,oneof=paloalto srx huawei hillstone fortinet netscreen asa"`
-	Context  string `json:"context" binding:"max=120"`
+	ManagementIP string `json:"managementIp" binding:"max=64"`
+	Cluster      string `json:"cluster" binding:"max=120"`
+	ClusterRole  string `json:"clusterRole" binding:"omitempty,oneof=active backup"`
+	DeviceID     int64  `json:"deviceId" binding:"min=0"`
+	DomainID     int64  `json:"domainId" binding:"min=0"`
+	Name         string `json:"name" binding:"max=160"`
+	Vendor       string `json:"vendor" binding:"omitempty,oneof=paloalto srx huawei hillstone fortinet netscreen asa"`
+	Context      string `json:"context" binding:"max=120"`
 }
 
 // InstanceUpdate renames an instance or moves it to another domain.
@@ -55,6 +59,7 @@ type InstanceFilter struct {
 	DomainID int64  `form:"domainId"`
 	DeviceID int64  `form:"deviceId"`
 	Vendor   string `form:"vendor"`
+	Offline  bool   `form:"offline"`
 }
 
 // InstanceView is an instance with its device and current snapshot state.
@@ -70,17 +75,19 @@ type InstanceView struct {
 // Settings is an instance's protection scope: the zones and networks whose
 // policy hits matter to queries. Empty means everything is in scope.
 type Settings struct {
-	ProtectedZones    []string `json:"protectedZones" binding:"max=200,dive,max=200"`
-	ProtectedNetworks []string `json:"protectedNetworks" binding:"max=1000,dive,max=100"`
-	Version           int64    `json:"version" binding:"required,gt=0"`
+	ZoneBindings      map[string][]string `json:"zoneBindings" binding:"max=200,dive,keys,required,max=200,endkeys,max=100,dive,required,max=100"`
+	ProtectedZones    []string            `json:"protectedZones" binding:"max=200,dive,max=200"`
+	ProtectedNetworks []string            `json:"protectedNetworks" binding:"max=1000,dive,max=100"`
+	Version           int64               `json:"version" binding:"required,gt=0"`
 }
 
 // ZoneCoverage is one zone of the current snapshot.
 type ZoneCoverage struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Networks  []string `json:"networks"`
-	Protected bool     `json:"protected"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Networks      []string `json:"networks"`
+	BoundNetworks []string `json:"boundNetworks"`
+	Protected     bool     `json:"protected"`
 }
 
 // Coverage is what an instance protects according to its settings and
@@ -168,6 +175,9 @@ func (s *Service) Instances(ctx context.Context, f InstanceFilter) (page.Result[
 	if f.DeviceID > 0 {
 		q = q.Where("device_id = ?", f.DeviceID)
 	}
+	if f.Offline {
+		q = q.Where("device_id IS NULL")
+	}
 	if f.Vendor != "" {
 		q = q.Where("vendor = ?", f.Vendor)
 	}
@@ -195,18 +205,64 @@ func (s *Service) Instance(ctx context.Context, id int64) (InstanceView, error) 
 	return views[0], nil
 }
 
-// CreateInstance registers an inventory firewall.
+// CreateInstance registers a firewall, including an offline configuration source.
 func (s *Service) CreateInstance(ctx context.Context, actor int64, in InstanceInput) (Instance, error) {
-	d, err := s.devices.Get(ctx, in.DeviceID)
-	if err != nil {
-		return Instance{}, ErrDeviceNotFound
+	if in.ClusterRole != "" && strings.TrimSpace(in.Cluster) == "" {
+		return Instance{}, ErrCluster
 	}
-	if !isFirewall(d) {
-		return Instance{}, ErrNotFirewall
+	if in.ManagementIP == "" {
+		return s.createInstance(ctx, s.db, actor, in, nil)
 	}
+	if in.DeviceID != 0 || strings.TrimSpace(in.Name) == "" || !slices.Contains(Vendors, in.Vendor) {
+		return Instance{}, ErrRegistration
+	}
+	var inst Instance
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		d, err := device.RegisterFirewall(ctx, tx, actor, strings.TrimSpace(in.ManagementIP), strings.TrimSpace(in.Name), in.Vendor)
+		if err != nil {
+			return err
+		}
+		if inferred := inferVendor(d); inferred != "" && inferred != in.Vendor {
+			return ErrRegistration
+		}
+		in.DeviceID = d.ID
+		inst, err = s.createInstance(ctx, tx, actor, in, &d)
+		return err
+	})
+	return inst, err
+}
+
+func (s *Service) createInstance(ctx context.Context, db *gorm.DB, actor int64, in InstanceInput, registered *device.Device) (Instance, error) {
+	var deviceID *int64
 	vendor := in.Vendor
-	if vendor == "" {
-		vendor = inferVendor(d)
+	name := strings.TrimSpace(in.Name)
+	ctxName := strings.TrimSpace(in.Context)
+	if in.DeviceID > 0 {
+		var d device.Device
+		if registered == nil {
+			var err error
+			if d, err = s.devices.Get(ctx, in.DeviceID); err != nil {
+				return Instance{}, ErrDeviceNotFound
+			}
+		} else {
+			d = *registered
+		}
+		if !isFirewall(d) {
+			return Instance{}, ErrNotFirewall
+		}
+		deviceID = &d.ID
+		if vendor == "" {
+			vendor = inferVendor(d)
+		}
+		if name == "" {
+			name = d.Name
+			if ctxName != "" {
+				name += "/" + ctxName
+			}
+		}
+	}
+	if name == "" {
+		return Instance{}, ErrOfflineName
 	}
 	if !slices.Contains(Vendors, vendor) {
 		return Instance{}, ErrVendor
@@ -215,19 +271,12 @@ func (s *Service) CreateInstance(ctx context.Context, actor int64, in InstanceIn
 	if err != nil {
 		return Instance{}, err
 	}
-	ctxName := strings.TrimSpace(in.Context)
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		name = d.Name
-		if ctxName != "" {
-			name += "/" + ctxName
-		}
-	}
 	inst := Instance{
-		DeviceID: d.ID, DomainID: domainID, Name: name, Vendor: vendor, Context: ctxName,
+		Cluster: strings.TrimSpace(in.Cluster), ClusterRole: in.ClusterRole,
+		DeviceID: deviceID, DomainID: domainID, Name: name, Vendor: vendor, Context: ctxName,
 		ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 	}
-	if err := s.db.WithContext(ctx).Create(&inst).Error; err != nil {
+	if err := db.WithContext(ctx).Create(&inst).Error; err != nil {
 		return Instance{}, writeError(err, ErrInstanceTaken, ErrDeviceNotFound, "create instance")
 	}
 	return inst, nil
@@ -266,19 +315,32 @@ func (s *Service) SaveSettings(ctx context.Context, actor, id int64, in Settings
 		return Coverage{}, err
 	}
 	zones := uniqueSorted(in.ProtectedZones)
-	if len(zones) > 0 {
+	bindings := storedBindings(inst)
+	if in.ZoneBindings != nil {
+		bindings, err = normalizeZoneBindings(in.ZoneBindings)
+		if err != nil {
+			return Coverage{}, err
+		}
+	}
+	if len(zones) > 0 || len(bindings) > 0 {
 		snap, err := s.currentSnapshot(ctx, inst)
 		if err != nil || snap == nil {
 			return Coverage{}, ErrZoneUnknown
 		}
 		known := zoneNetworks(*snap)
+		for z := range bindings {
+			if _, ok := known[z]; !ok {
+				return Coverage{}, ErrZoneUnknown
+			}
+		}
 		for _, z := range zones {
 			if _, ok := known[z]; !ok {
 				return Coverage{}, ErrZoneUnknown.WithMessage("当前快照中没有安全域 " + z)
 			}
 		}
 	}
-	res := s.db.WithContext(ctx).Model(&Instance{}).Where("id = ? AND version = ?", id, in.Version).Updates(map[string]any{
+	res := s.db.WithContext(ctx).Model(&Instance{}).Where("id = ? AND version = ? AND current_snapshot_id IS NOT DISTINCT FROM ?", id, in.Version, inst.CurrentSnapshotID).Updates(map[string]any{
+		"zone_bindings":   mustJSON(bindings),
 		"protected_zones": pq.StringArray(zones), "protected_networks": pq.StringArray(networks),
 		"version": gorm.Expr("version + 1"), "updated_by": actor, "updated_at": s.now(),
 	})
@@ -311,8 +373,9 @@ func (s *Service) Coverage(ctx context.Context, id int64) (Coverage, error) {
 		return Coverage{}, err
 	}
 	sc := newScope(inst, *snap)
-	for zid, nets := range zoneNetworks(*snap) {
-		out.Zones = append(out.Zones, ZoneCoverage{ID: zid, Name: cmp.Or(names[zid], zid), Networks: nets, Protected: sc.zones[zid]})
+	bindings := storedBindings(inst)
+	for zid, nets := range effectiveZoneNetworks(inst, *snap) {
+		out.Zones = append(out.Zones, ZoneCoverage{ID: zid, Name: cmp.Or(names[zid], zid), Networks: nonNil(nets), BoundNetworks: nonNil(bindings[zid]), Protected: sc.zones[zid]})
 	}
 	slices.SortFunc(out.Zones, func(a, b ZoneCoverage) int { return strings.Compare(a.ID, b.ID) })
 	out.Origin, out.Networks = sc.origin, formatRanges(sc.networks.Ranges())
@@ -326,7 +389,9 @@ func (s *Service) views(ctx context.Context, list []Instance) ([]InstanceView, e
 	}
 	var deviceIDs, snapIDs []int64
 	for _, i := range list {
-		deviceIDs = append(deviceIDs, i.DeviceID)
+		if i.DeviceID != nil {
+			deviceIDs = append(deviceIDs, *i.DeviceID)
+		}
 		if i.CurrentSnapshotID != nil {
 			snapIDs = append(snapIDs, *i.CurrentSnapshotID)
 		}
@@ -342,7 +407,7 @@ func (s *Service) views(ctx context.Context, list []Instance) ([]InstanceView, e
 	}
 	var snaps []Snapshot
 	if len(snapIDs) > 0 {
-		if err := s.db.WithContext(ctx).Select("id, complete, created_at").Where("id IN ?", snapIDs).
+		if err := s.db.WithContext(ctx).Select("id, complete, created_at, captured_at").Where("id IN ?", snapIDs).
 			Find(&snaps).Error; err != nil {
 			return nil, fmt.Errorf("firewall: instance snapshots: %w", err)
 		}
@@ -350,13 +415,16 @@ func (s *Service) views(ctx context.Context, list []Instance) ([]InstanceView, e
 	for n, i := range list {
 		out[n] = InstanceView{Instance: i}
 		for _, d := range devs {
-			if d.ID == i.DeviceID {
+			if i.DeviceID != nil && d.ID == *i.DeviceID {
 				out[n].DeviceName, out[n].DeviceIP = d.Name, d.IP
 			}
 		}
 		for _, sn := range snaps {
 			if i.CurrentSnapshotID != nil && sn.ID == *i.CurrentSnapshotID {
-				out[n].SnapshotComplete, out[n].SnapshotAt = &sn.Complete, &sn.CreatedAt
+				out[n].SnapshotComplete, out[n].SnapshotAt = &sn.Complete, sn.CapturedAt
+				if out[n].SnapshotAt == nil {
+					out[n].SnapshotAt = &sn.CreatedAt
+				}
 			}
 		}
 	}

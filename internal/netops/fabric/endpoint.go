@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/gatework/go-netops/evidence"
-	vfabric "github.com/gatework/go-vxlan/fabric"
+	fabricdevice "github.com/gatework/fabric/device"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/platform/page"
 )
@@ -49,7 +50,7 @@ type endpointQuery struct {
 	prefix netip.Prefix
 }
 
-var endpointDimensions = []string{string(vfabric.DimMACs), string(vfabric.DimL2RouteMACs), string(vfabric.DimL2RouteMACIPs)}
+var endpointDimensions = []string{string(fabricdevice.DimMACs), string(fabricdevice.DimL2Routes), string(fabricdevice.DimMACIPs)}
 
 // Endpoints locates MAC or IP endpoints in the stored runtime evidence.
 func (s *Service) Endpoints(ctx context.Context, f EndpointFilter) (page.Result[Endpoint], error) {
@@ -90,52 +91,60 @@ func (s *Service) Endpoints(ctx context.Context, f EndpointFilter) (page.Result[
 }
 
 // find returns the device's observations of the endpoint.
-func (q endpointQuery) find(base Endpoint, td *vfabric.Device, obs map[string]Observation) []Endpoint {
+func (q endpointQuery) find(base Endpoint, td *fabricdevice.Switch, obs map[string]Observation) []Endpoint {
 	var out []Endpoint
 	stamp := func(e Endpoint, dim evidence.Dimension) Endpoint {
 		o := obs[string(dim)]
-		e.Source, e.Evidence, e.ObservedAt = string(dim), string(td.Coverage.Status(dim)), o.ObservedAt
+		e.Source, e.Evidence, e.ObservedAt = dimensionName(dim), string(td.Coverage.Status(dim)), o.ObservedAt
 		return e
 	}
 	if q.mac != "" {
-		for _, m := range td.MACs {
-			if normalizeMAC(m.MAC) != q.mac {
+		for _, m := range td.State.MACs {
+			if normalizeMAC(string(m.MAC)) != q.mac {
 				continue
 			}
 			e := base
-			e.MAC, e.VLAN, e.Location, e.Interface = m.MAC, m.VLANID, "local", m.Destination
-			if strings.HasPrefix(strings.ToLower(m.Destination), "nve") {
-				e.Location, e.Interface = "remote", ""
-				if _, rest, ok := strings.Cut(m.Destination, "("); ok {
-					e.NextHop = strings.TrimSuffix(rest, ")")
-				}
+			e.MAC, e.Location, e.Interface = string(m.MAC), "local", m.Port
+			if m.VLAN != 0 {
+				vlan := int(m.VLAN)
+				e.VLAN = &vlan
 			}
-			out = append(out, stamp(e, vfabric.DimMACs))
+			if m.RemoteVTEP != "" {
+				e.Location, e.Interface, e.NextHop = "remote", "", m.RemoteVTEP
+			}
+			out = append(out, stamp(e, fabricdevice.DimMACs))
 		}
-		for _, r := range td.L2RouteMACs {
-			if normalizeMAC(r.MAC) == q.mac {
-				out = append(out, stamp(routeEndpoint(base, r.MAC, "", r.TopologyID, r.Producer, r.NextHops), vfabric.DimL2RouteMACs))
+		for _, r := range td.State.L2Routes {
+			if normalizeMAC(string(r.MAC)) == q.mac {
+				out = append(out, stamp(routeEndpoint(base, string(r.MAC), "", r.Topology, r.Producer, r.NextHops), fabricdevice.DimL2Routes))
 			}
 		}
 	}
-	for _, r := range td.L2RouteMACIPs {
-		addr, err := netip.ParseAddr(r.HostIP)
-		hit := (q.mac != "" && normalizeMAC(r.MAC) == q.mac) || (q.mac == "" && err == nil && q.prefix.Contains(addr))
+	for _, r := range td.State.MACIPs {
+		addr, err := netip.ParseAddr(r.IP)
+		hit := (q.mac != "" && normalizeMAC(string(r.MAC)) == q.mac) || (q.mac == "" && err == nil && q.prefix.Contains(addr))
 		if hit {
-			out = append(out, stamp(routeEndpoint(base, r.MAC, r.HostIP, r.TopologyID, r.Producer, r.NextHops), vfabric.DimL2RouteMACIPs))
+			out = append(out, stamp(routeEndpoint(base, string(r.MAC), r.IP, r.Topology, r.Producer, r.NextHops), fabricdevice.DimMACIPs))
 		}
 	}
 	return out
 }
 
-func routeEndpoint(base Endpoint, mac, ip string, topology int, producer string, hops []vfabric.L2RouteNextHop) Endpoint {
+func routeEndpoint(base Endpoint, mac, ip, topology, producer string, hops []string) Endpoint {
 	e := base
-	e.MAC, e.IP, e.Topology, e.Location = mac, ip, &topology, "remote"
-	if strings.EqualFold(producer, "local") {
+	e.MAC, e.IP, e.Location = mac, ip, "remote"
+	if id, err := strconv.Atoi(topology); err == nil {
+		e.Topology = &id
+	}
+	if strings.EqualFold(producer, "local") || strings.EqualFold(producer, "HMM") {
 		e.Location = "local"
 	}
 	if len(hops) > 0 {
-		e.Interface, e.NextHop = hops[0].Interface, hops[0].Address
+		if addr, err := netip.ParseAddr(hops[0]); err == nil {
+			e.NextHop = addr.String()
+		} else if e.Location == "local" && !strings.EqualFold(hops[0], "local") {
+			e.Interface, _ = fabricdevice.CanonicalInterface(hops[0])
+		}
 	}
 	return e
 }

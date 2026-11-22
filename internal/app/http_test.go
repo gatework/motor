@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"gorm.io/gorm"
 
 	"github.com/gatework/motor/internal/app"
 	"github.com/gatework/motor/internal/config"
@@ -74,7 +75,7 @@ func (c *client) login(username, password string) {
 	c.token = tok.Token
 }
 
-func newApp(t *testing.T) http.Handler {
+func newApp(t *testing.T) (http.Handler, *gorm.DB) {
 	t.Helper()
 	db, url := dbtest.NewWithURL(t)
 	addr := os.Getenv(envRedis)
@@ -109,14 +110,46 @@ func newApp(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h
+	return h, db
+}
+
+func TestHTTP_DictionaryDetail(t *testing.T) {
+	h, _ := newApp(t)
+	admin := &client{t: t, h: h}
+	admin.login("admin", "123456")
+
+	status, env := admin.do(http.MethodPost, "/api/v1/dictionaries", map[string]string{
+		"code": "transport", "name": "Transport", "status": "active",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("create dictionary: %d %s", status, env.Msg)
+	}
+	var dictionary struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(env.Data, &dictionary); err != nil || dictionary.ID == 0 {
+		t.Fatalf("decode dictionary ID: %d, %v", dictionary.ID, err)
+	}
+	path := fmt.Sprintf("/api/v1/dictionaries/%d", dictionary.ID)
+	status, env = admin.do(http.MethodGet, path, nil)
+	if status != http.StatusOK || !strings.Contains(string(env.Data), `"code":"transport"`) {
+		t.Fatalf("get dictionary: %d %s", status, env.Data)
+	}
+	anonymous := &client{t: t, h: h}
+	if status, _ := anonymous.do(http.MethodGet, path, nil); status != http.StatusUnauthorized {
+		t.Fatalf("anonymous dictionary detail: %d", status)
+	}
+	missing := fmt.Sprintf("/api/v1/dictionaries/%d", dictionary.ID+1)
+	if status, env := admin.do(http.MethodGet, missing, nil); status != http.StatusNotFound || env.Reason != "system.dictionary_not_found" {
+		t.Fatalf("missing dictionary: %d %s", status, env.Reason)
+	}
 }
 
 // TestHTTP_AccessControl walks one operator through the API: an admin
 // creates a role and a user, and the user can do exactly what the role
 // grants until the grant is revoked.
 func TestHTTP_AccessControl(t *testing.T) {
-	h := newApp(t)
+	h, db := newApp(t)
 	admin := &client{t: t, h: h}
 	if status, env := admin.do(http.MethodGet, "/api/v1/me", nil); status != http.StatusUnauthorized || env.Reason != "unauthenticated" {
 		t.Fatalf("anonymous /me = %d %s", status, env.Reason)
@@ -146,9 +179,9 @@ func TestHTTP_AccessControl(t *testing.T) {
 		body         any
 		want         int
 	}{
-		{http.MethodGet, "/api/v1/circuits", nil, http.StatusOK},
-		{http.MethodGet, "/api/v1/circuits/999", nil, http.StatusNotFound},
-		{http.MethodPost, "/api/v1/circuits", map[string]any{}, http.StatusForbidden},
+		{http.MethodGet, "/api/v1/netops/circuits", nil, http.StatusOK},
+		{http.MethodGet, "/api/v1/netops/circuits/999", nil, http.StatusNotFound},
+		{http.MethodPost, "/api/v1/netops/circuits", map[string]any{}, http.StatusForbidden},
 		{http.MethodGet, "/api/v1/users", nil, http.StatusForbidden},
 		{http.MethodGet, "/api/v1/nope", nil, http.StatusNotFound},
 	}
@@ -158,13 +191,31 @@ func TestHTTP_AccessControl(t *testing.T) {
 		}
 	}
 
-	status, _ = admin.do(http.MethodPut, fmt.Sprintf("/api/v1/roles/%d", role.ID), map[string]any{
-		"key": "viewer", "name": "只读", "status": "active", "permissions": []string{},
-	})
+	rolePath := fmt.Sprintf("/api/v1/roles/%d", role.ID)
+	permissionsPath := rolePath + "/permissions"
+	clearGrants := map[string]any{"permissions": []string{}}
+	if status, _ := bob.do(http.MethodPut, permissionsPath, clearGrants); status != http.StatusForbidden {
+		t.Fatalf("operator changed role grants: %d", status)
+	}
+	var builtinID int64
+	if err := db.Table("roles").Where("builtin = ?", true).Pluck("id", &builtinID).Error; err != nil || builtinID == 0 {
+		t.Fatalf("find built-in role: %d %v", builtinID, err)
+	}
+	builtinPath := fmt.Sprintf("/api/v1/roles/%d/permissions", builtinID)
+	if status, env := admin.do(http.MethodPut, builtinPath, clearGrants); status != http.StatusForbidden || env.Reason != "iam.builtin_role" {
+		t.Fatalf("builtin grants changed: %d %s", status, env.Reason)
+	}
+	if status, _ := admin.do(http.MethodPut, permissionsPath, map[string]any{}); status != http.StatusBadRequest {
+		t.Fatalf("missing grants: %d", status)
+	}
+	status, _ = admin.do(http.MethodPut, permissionsPath, clearGrants)
 	if status != http.StatusOK {
 		t.Fatalf("revoke: %d", status)
 	}
-	if got, _ := bob.do(http.MethodGet, "/api/v1/circuits", nil); got != http.StatusForbidden {
+	if status, env := admin.do(http.MethodGet, rolePath, nil); status != http.StatusOK || !strings.Contains(string(env.Data), `"name":"只读"`) {
+		t.Fatalf("role metadata changed: %d %s", status, env.Data)
+	}
+	if got, _ := bob.do(http.MethodGet, "/api/v1/netops/circuits", nil); got != http.StatusForbidden {
 		t.Fatalf("bob after revoke = %d, want 403", got)
 	}
 
@@ -176,7 +227,7 @@ func TestHTTP_AccessControl(t *testing.T) {
 	}
 
 	status, env = admin.do(http.MethodGet, "/api/v1/audit/operations?pageSize=50", nil)
-	if status != http.StatusOK || !strings.Contains(string(env.Data), "/api/v1/roles/:id") {
+	if status != http.StatusOK || !strings.Contains(string(env.Data), "/api/v1/roles/:id/permissions") {
 		t.Fatalf("operation log does not record the role change: %d %s", status, env.Data)
 	}
 }
@@ -184,10 +235,51 @@ func TestHTTP_AccessControl(t *testing.T) {
 // TestHTTP_ValidationNamesJSONFields checks that binding errors speak the
 // client's field names and come back as 400 with a stable reason.
 func TestHTTP_ValidationNamesJSONFields(t *testing.T) {
-	h := newApp(t)
+	h, _ := newApp(t)
 	c := &client{t: t, h: h}
 	status, env := c.do(http.MethodPost, "/api/v1/session", map[string]string{})
 	if status != http.StatusBadRequest || env.Reason != "invalid_request" || !strings.Contains(env.Msg, "username") {
 		t.Fatalf("empty login = %d %s %q", status, env.Reason, env.Msg)
+	}
+}
+
+func TestHTTP_NetopsActivity(t *testing.T) {
+	h, db := newApp(t)
+	admin := &client{t: t, h: h}
+	admin.login("admin", "123456")
+	var aid int64
+	if err := db.Table("users").Where("username = ?", "admin").Pluck("id", &aid).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []int64{aid, aid + 1} {
+		if err := db.Exec("INSERT INTO diagnostic_runs (user_id,tool,command,status) VALUES (?, 'ping','ping','running')", actor).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec("UPDATE diagnostic_runs SET status='succeeded', finished_at=now()").Error; err != nil {
+		t.Fatal(err)
+	}
+	status, env := admin.do(http.MethodGet, "/api/v1/netops/runs?kind=diagnostic", nil)
+	var page struct {
+		Count int
+		List  []struct {
+			ID     int64
+			Status string
+		}
+	}
+	if err := json.Unmarshal(env.Data, &page); err != nil || status != 200 || page.Count != 1 || len(page.List) != 1 || page.List[0].Status != "succeeded" {
+		t.Fatalf("activity: %d %s", status, env.Data)
+	}
+	status, env = admin.do(http.MethodGet, fmt.Sprintf("/api/v1/netops/runs/diagnostic/%d", page.List[0].ID), nil)
+	var detail struct{ Events []struct{ Status string } }
+	if err := json.Unmarshal(env.Data, &detail); err != nil || status != 200 || len(detail.Events) != 2 || detail.Events[0].Status != "running" || detail.Events[1].Status != "succeeded" {
+		t.Fatalf("timeline: %d %s", status, env.Data)
+	}
+	if status, _ := admin.do(http.MethodGet, fmt.Sprintf("/api/v1/netops/runs/diagnostic/%d", page.List[0].ID+1), nil); status != 404 {
+		t.Fatalf("other actor run: %d", status)
+	}
+	status, env = admin.do(http.MethodPost, "/api/v1/netops/configurations/compare", map[string]string{"dialect": "cisco", "before": "username one secret private-value\n note old\n", "after": "username one secret private-value\n note new\n"})
+	if status != 200 || strings.Contains(string(env.Data), "private-value") || !strings.Contains(string(env.Data), "note new") {
+		t.Fatalf("masked comparison failed: %d", status)
 	}
 }

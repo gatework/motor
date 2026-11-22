@@ -8,8 +8,6 @@ import (
 
 	"github.com/hibiken/asynq"
 
-	"github.com/gatework/firemon/operations"
-
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
 )
@@ -103,15 +101,15 @@ func (s *Service) stale(ctx context.Context, domainID int64, raw json.RawMessage
 	if status != JobSucceeded {
 		return false, nil
 	}
-	var basis map[int64]int64
-	if err := json.Unmarshal(raw, &basis); err != nil {
+	var basis inventoryBasis
+	if err := json.Unmarshal(raw, &basis); err != nil || basis.Versions == nil {
 		return true, nil //nolint:nilerr // an unreadable basis cannot be trusted as current
 	}
 	now, err := s.currentBasis(ctx, domainID)
 	if err != nil {
 		return false, err
 	}
-	return !maps.Equal(basis, now), nil
+	return !maps.Equal(basis.Snapshots, now.Snapshots) || !maps.Equal(basis.Versions, now.Versions), nil
 }
 
 func (r *Runner) analyzeTask(ctx context.Context, t *asynq.Task) error {
@@ -151,23 +149,12 @@ func (r *Runner) analyze(ctx context.Context, id int64) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	searcher, err := operations.NewSearcher(operations.SearcherOptions{Store: inv})
+	results, design, err := evaluateRows(ctx, rows, inv)
 	if err != nil {
-		return nil, fmt.Errorf("firewall: searcher: %w", err)
-	}
-	results := make([]RowResult, 0, len(rows))
-	var design []designInput
-	for start := 0; start < len(rows); start += maxBatchRows {
-		chunk := rows[start:min(start+maxBatchRows, len(rows))]
-		report, err := searcher.Query(ctx, operations.BatchRequest{Requests: accessRequests(chunk)})
-		if err != nil {
-			return nil, fmt.Errorf("firewall: query: %w", err)
-		}
-		res, gaps := condense(chunk, report, inv)
-		results, design = append(results, res...), append(design, gaps...)
+		return nil, err
 	}
 	return map[string]any{
-		"basis": mustJSON(inv.basis), "summary": mustJSON(summarize(results)),
+		"basis": mustJSON(inv.snapshotBasis()), "summary": mustJSON(summarize(results)),
 		"result": mustJSON(AnalysisResult{Rows: results}), "design_inputs": mustJSON(nonNilSlice(design)),
 	}, nil
 }

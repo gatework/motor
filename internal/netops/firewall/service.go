@@ -166,7 +166,7 @@ func hashOf(v any) string {
 
 // keyed is a row created idempotently by (created_by, request_key).
 type keyed interface {
-	Import | Collection | Analysis | Draft
+	Import | Collection | Analysis | Draft | LifecycleJob
 }
 
 // prior returns the row an earlier request with the same key created. The
@@ -189,6 +189,8 @@ func prior[T keyed](ctx context.Context, db *gorm.DB, actor int64, key, hash str
 	case Analysis:
 		stored = r.PayloadHash
 	case Draft:
+		stored = r.PayloadHash
+	case LifecycleJob:
 		stored = r.PayloadHash
 	}
 	if stored != hash {

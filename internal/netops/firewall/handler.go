@@ -73,6 +73,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.GET("/firewalls/objects/:id/references", list, h.references)
 
 	h.registerQuery(r, z)
+	h.registerLifecycle(r, z)
 }
 
 func (h *Handler) options(c *gin.Context) { httpx.OK(c, h.svc.Options()) }

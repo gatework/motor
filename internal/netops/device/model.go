@@ -51,6 +51,7 @@ type Device struct {
 	LastSyncedAt     *time.Time     `json:"lastSyncedAt"`
 
 	// Operator-owned fields.
+	GroupName            string         `json:"group" gorm:"->;-:migration"`
 	GroupID              *int64         `json:"groupId"`
 	GroupSource          Source         `json:"groupSource"`
 	Role                 string         `json:"role"`
@@ -95,6 +96,7 @@ func (Group) TableName() string { return "device_groups" }
 
 // SyncState is the single row describing the Netdisco synchronisation.
 type SyncState struct {
+	RunID         int64      `json:"runId"`
 	ID            int16      `json:"-"`
 	Status        SyncStatus `json:"status"`
 	RequestedBy   *int64     `json:"requestedBy"`

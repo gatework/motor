@@ -35,10 +35,15 @@ const (
 // Deployment is an operator-approved request to push configuration.
 type Deployment struct {
 	ID              int64      `json:"id"`
+	TemplateID      string     `json:"templateId"`
+	Risk            string     `json:"risk"`
 	Title           string     `json:"title"`
 	Status          Status     `json:"status"`
 	RequestKey      string     `json:"-"`
 	PayloadHash     string     `json:"-"`
+	ApprovedBy      *int64     `json:"approvedBy"`
+	WindowStart     *time.Time `json:"windowStart"`
+	WindowEnd       *time.Time `json:"windowEnd"`
 	RetryOfID       *int64     `json:"retryOfId"`
 	ScheduledAt     *time.Time `json:"scheduledAt"`
 	StartedAt       *time.Time `json:"startedAt"`
@@ -51,7 +56,7 @@ type Deployment struct {
 	CancelledCount  int        `json:"cancelledCount"`
 	Version         int64      `json:"version"`
 	CreatedBy       int64      `json:"createdBy"`
-	UpdatedBy       *int64     `json:"-"`
+	UpdatedBy       *int64     `json:"lastEditorId"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
 }
@@ -64,6 +69,7 @@ func (d Deployment) Editable() bool { return d.Status == StatusDraft || d.Status
 
 // Target is one device of a deployment with its script.
 type Target struct {
+	Managed        *ManagedPlan `json:"managed,omitempty" gorm:"serializer:json;type:jsonb"`
 	ID             int64        `json:"id"`
 	DeploymentID   int64        `json:"deploymentId"`
 	DeviceID       int64        `json:"deviceId"`
@@ -89,14 +95,15 @@ func (Target) TableName() string { return "deployment_targets" }
 
 // Receipt is what a device answered to one command.
 type Receipt struct {
-	ID        int64     `json:"id"`
-	TargetID  int64     `json:"-"`
-	Step      int       `json:"step"`
-	Command   string    `json:"command"`
-	Output    string    `json:"output"`
-	Written   int       `json:"written"`
-	Complete  bool      `json:"complete"`
-	CreatedAt time.Time `json:"createdAt"`
+	WriteUnconfirmed bool      `json:"writeUnconfirmed"`
+	ID               int64     `json:"id"`
+	TargetID         int64     `json:"-"`
+	Step             int       `json:"step"`
+	Command          string    `json:"command"`
+	Output           string    `json:"output"`
+	Written          int       `json:"written"`
+	Complete         bool      `json:"complete"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // TableName implements gorm's tabler.

@@ -168,8 +168,18 @@ func (s *Service) ExecuteChange(ctx context.Context, actor, id, version int64) e
 		if cur.Status != ChangeDraft {
 			return ErrChangeNotDraft
 		}
+		if cur.Version != version {
+			return ErrChangeConflict
+		}
+		now := s.now()
+		if !cur.approvedAt(now) {
+			return errWindow
+		}
+		if err := verifyDraftPlans(tx, cur); err != nil {
+			return err
+		}
 		res := tx.Model(&Change{}).Where("id = ? AND version = ? AND status = ?", id, version, ChangeDraft).Updates(map[string]any{
-			"status": ChangeQueued, "executed_by": actor, "version": gorm.Expr("version + 1"), "updated_at": s.now(),
+			"status": ChangeQueued, "executed_by": actor, "version": gorm.Expr("version + 1"), "updated_at": now,
 		})
 		if err := database.Affected(res, ErrChangeConflict); err != nil {
 			return err
@@ -181,6 +191,23 @@ func (s *Service) ExecuteChange(ctx context.Context, actor, id, version int64) e
 		return err
 	}
 	return s.enqueueChange(ctx, ch)
+}
+
+// verifyDraftPlans rejects stale previews while retaining their history.
+func verifyDraftPlans(db *gorm.DB, ch Change) error {
+	var targets []ChangeTarget
+	if err := db.Where("change_id = ?", ch.ID).Find(&targets).Error; err != nil {
+		return fmt.Errorf("fabric: load plans for change %d: %w", ch.ID, err)
+	}
+	if len(targets) == 0 || len(targets) != ch.TargetCount {
+		return errPlanUnavailable
+	}
+	for _, target := range targets {
+		if _, err := decodePlan(target); err != nil {
+			return errPlanUnavailable
+		}
+	}
+	return nil
 }
 
 // CancelChange stops a change. A draft or queued change is cancelled at

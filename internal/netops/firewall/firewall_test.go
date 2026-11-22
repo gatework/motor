@@ -10,15 +10,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/deploy"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/firewall"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
+	"github.com/gatework/motor/internal/platform/page"
 )
 
 // queue records enqueued tasks and cancellations.
@@ -66,7 +69,7 @@ func (r resolver) Resolve(ctx context.Context, id int64, _ access.Mode) (access.
 	if err != nil {
 		return access.Target{}, err
 	}
-	return access.Target{Device: d, Profile: "juniper"}, nil
+	return access.Target{Device: d, Profile: "palo_alto"}, nil
 }
 
 type session struct{ config string }
@@ -88,12 +91,12 @@ type fixture struct {
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	db := dbtest.New(t)
-	b, err := os.ReadFile("testdata/srx.set")
+	b, err := os.ReadFile("testdata/panos.set")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fixture{db: db, q: &queue{}, config: string(b)}
-	f.dev = device.Device{IP: "10.9.0.1", Name: "DC-FW01", Vendor: "Juniper", Model: "SRX300", Role: "firewall",
+	f.dev = device.Device{IP: "10.9.0.1", Name: "DC-FW01", Vendor: "Palo Alto Networks", Model: "PA-3220", Role: "firewall",
 		Type: "firewall", Status: device.StatusActive, GroupSource: device.SourceAuto, ClassificationSource: device.SourceAuto, Version: 1}
 	if err := db.Create(&f.dev).Error; err != nil {
 		t.Fatal(err)
@@ -176,7 +179,7 @@ func TestInstanceAndImport(t *testing.T) {
 		t.Fatalf("CreateInstance(switch) = %v", err)
 	}
 	inst, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{DeviceID: f.dev.ID})
-	if err != nil || inst.Vendor != "srx" || inst.Name != "DC-FW01" {
+	if err != nil || inst.Vendor != "paloalto" || inst.Name != "DC-FW01" {
 		t.Fatalf("CreateInstance() = %+v, %v", inst, err)
 	}
 	if _, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{DeviceID: f.dev.ID}); !errors.Is(err, firewall.ErrInstanceTaken) {
@@ -235,7 +238,7 @@ func checkBrowse(t *testing.T, f *fixture, snapshotID int64) {
 	t.Helper()
 	ctx := t.Context()
 	snap, err := f.svc.Snapshot(ctx, snapshotID)
-	if err != nil || !snap.Complete || snap.Vendor != "srx" {
+	if err != nil || !snap.Complete || snap.Vendor != "paloalto" {
 		t.Fatalf("Snapshot() = %+v, %v", snap, err)
 	}
 	if _, err := f.svc.Objects(ctx, snapshotID, "widget", firewall.ObjectFilter{}); !errors.Is(err, firewall.ErrKind) {
@@ -303,11 +306,24 @@ func TestAnalysisAndDraft(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	ctx := t.Context()
-	inst, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{DeviceID: f.dev.ID})
+	inst, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{DeviceID: f.dev.ID, Cluster: "demo-ha", ClusterRole: "active"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.CreateImport(ctx, 1, inst.ID, firewall.ImportInput{RequestKey: key1, Text: f.config, Complete: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.work(t)
+
+	backup, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{
+		ManagementIP: "192.0.2.2", Name: "DC-FW02", Vendor: "paloalto", Cluster: "demo-ha", ClusterRole: "backup",
+	})
+	if err != nil || backup.DeviceID == nil {
+		t.Fatalf("register backup firewall: %+v, %v", backup, err)
+	}
+	if _, err := f.svc.CreateImport(ctx, 1, backup.ID, firewall.ImportInput{
+		RequestKey: key4, Text: f.config, Complete: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	f.work(t)
@@ -352,8 +368,43 @@ func TestAnalysisAndDraft(t *testing.T) {
 	if err := json.Unmarshal(dv.Result, &res); err != nil || !res.Verified || len(res.Devices) != 1 || res.Devices[0].Inputs[0].RowKey != "r2" {
 		t.Fatalf("draft result = %+v, %v", res, err)
 	}
-	if !slices.ContainsFunc(res.Devices[0].Plan.Commands, func(c string) bool { return strings.Contains(c, "then permit") }) {
+	if !slices.ContainsFunc(res.Devices[0].Plan.Commands, func(c string) bool { return strings.Contains(c, "action allow") }) {
 		t.Fatalf("commands = %v", res.Devices[0].Plan.Commands)
+	}
+	change, err := f.run.ReviewedChange(ctx, 7, d.ID, dv.Version, inst.ID)
+	if err != nil {
+		t.Fatalf("prepare verified change: %v", err)
+	}
+	if err = f.run.CheckConfiguration(ctx, change, f.config, false); err != nil {
+		t.Fatalf("valid baseline: %v", err)
+	}
+	if err = f.run.CheckConfiguration(ctx, change, f.config+"set address drift ip-netmask 192.0.2.8/32\n", false); err == nil {
+		t.Fatal("changed baseline accepted")
+	}
+	if err = f.run.CheckConfiguration(ctx, change, f.config, true); err == nil {
+		t.Fatal("unchanged postimage accepted")
+	}
+	post := f.config + strings.Join(change.Commands, "\n") + "\n"
+	if err = f.run.CheckConfiguration(ctx, change, post, true); err != nil {
+		t.Fatalf("rendered postimage: %v commands=%q", err, change.Commands)
+	}
+	params, err := json.Marshal(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployments := deploy.NewService(f.db, nil, nil, resolver{f.db}, deploy.Config{Enabled: true, MaxTargets: 1, MaxScriptBytes: 65536})
+	deployment, err := deployments.CreateManaged(ctx, 7, key5, "review SSH", deploy.ManagedPlan{Kind: "firewall-policy", DeviceID: change.DeviceID, Profile: "palo_alto", SourceID: d.ID, SourceVersion: dv.Version, Commands: change.Commands, Parameters: params})
+	if err != nil || deployment.ApprovedBy != nil {
+		t.Fatalf("review submission: %+v, %v", deployment, err)
+	}
+	now := time.Now()
+	approval := deploy.Approval{Version: deployment.Version, WindowStart: now.Add(-time.Minute), WindowEnd: now.Add(time.Hour)}
+	if _, err = deployments.Approve(ctx, 7, deployment.ID, approval); err == nil {
+		t.Fatal("creator approved own change")
+	}
+	deployment, err = deployments.Approve(ctx, 8, deployment.ID, approval)
+	if err != nil || deployment.ApprovedBy == nil || *deployment.ApprovedBy != 8 {
+		t.Fatalf("independent approval: %+v, %v", deployment, err)
 	}
 	dv, err = f.svc.UpdateDraft(ctx, 7, d.ID, firewall.DraftEdit{Title: "allow ssh v2", Notes: "reviewed", Version: dv.Version})
 	if err != nil || dv.Notes != "reviewed" {
@@ -372,12 +423,16 @@ func TestAnalysisAndDraft(t *testing.T) {
 	}
 
 	// A new capture changes the domain's snapshots: earlier results are stale.
+	f.config += "set address new-host ip-netmask 192.0.2.9\n"
 	if _, err := f.svc.CreateCollection(ctx, 1, firewall.CollectionInput{RequestKey: key4, Kind: firewall.CollectCapture, InstanceIDs: []int64{inst.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	f.work(t)
 	if av, err = f.svc.Analysis(ctx, 7, a.ID); err != nil || !av.Stale {
 		t.Fatalf("Analysis() after capture = %+v, %v", av, err)
+	}
+	if _, err = f.run.ReviewedChange(ctx, 7, d.ID, dv.Version, inst.ID); err == nil {
+		t.Fatal("stale draft was accepted")
 	}
 	if err := f.svc.DeleteRequest(ctx, 7, req.ID, req.Version); err != nil {
 		t.Fatal(err)
@@ -505,5 +560,114 @@ func TestRecover(t *testing.T) {
 	}
 	if got := f.q.drain(); !slices.Contains(got, queued{firewall.TypeImport, imp.ID}) {
 		t.Fatalf("requeued = %+v", got)
+	}
+}
+
+func TestOfflineLifecycle(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	inst, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{Name: "offline", Vendor: "paloalto"})
+	if err != nil || inst.DeviceID != nil {
+		t.Fatalf("create offline instance: %+v, %v", inst, err)
+	}
+	if _, err := f.svc.CreateCollection(ctx, 1, firewall.CollectionInput{Kind: firewall.CollectCapture, RequestKey: key1, InstanceIDs: []int64{inst.ID}}); !errors.Is(err, firewall.ErrOfflineInstance) {
+		t.Fatalf("offline collection: %v", err)
+	}
+	imp, err := f.svc.CreateImport(ctx, 1, inst.ID, firewall.ImportInput{RequestKey: key1, Text: f.config + "\nset address unused-demo ip-netmask 203.0.113.11/32\n", Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.work(t)
+	imp, err = f.svc.Import(ctx, imp.ID)
+	if err != nil || imp.SnapshotID == nil {
+		t.Fatalf("import result: %+v, %v", imp, err)
+	}
+	snapshotID := *imp.SnapshotID
+	snapshots, err := f.svc.Snapshots(ctx, inst.ID, page.Query{})
+	if err != nil || len(snapshots.List) != 1 || !snapshots.List[0].Current {
+		t.Fatalf("current snapshot: %+v, %v", snapshots, err)
+	}
+	coverage, err := f.svc.Coverage(ctx, inst.ID)
+	if err != nil || len(coverage.Zones) == 0 {
+		t.Fatalf("offline coverage: %+v, %v", coverage, err)
+	}
+	zone := coverage.Zones[0].ID
+	bound, err := f.svc.SaveSettings(ctx, 1, inst.ID, firewall.Settings{
+		Version: coverage.Version, ProtectedZones: []string{zone},
+		ZoneBindings: map[string][]string{zone: {"203.0.113.0/24"}},
+	})
+	if err != nil || !slices.Contains(bound.Zones[0].BoundNetworks, "203.0.113.0/24") ||
+		!slices.Contains(bound.Networks, "203.0.113.0/24") {
+		t.Fatalf("zone binding not reflected in protection: %+v, %v", bound, err)
+	}
+
+	reviewInput := firewall.LifecycleInput{RequestKey: key2, Kind: "convergence"}
+	review, err := f.svc.CreateLifecycleJob(ctx, 1, snapshotID, reviewInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeated, err := f.svc.CreateLifecycleJob(ctx, 1, snapshotID, reviewInput)
+	if err != nil || repeated.ID != review.ID {
+		t.Fatalf("repeat review: %+v, %v", repeated, err)
+	}
+	migration, err := f.svc.CreateLifecycleJob(ctx, 1, snapshotID, firewall.LifecycleInput{
+		RequestKey: key3, Kind: "migration", TargetVendor: "hillstone",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.work(t)
+	review, err = f.svc.LifecycleJob(ctx, 1, review.ID)
+	if err != nil || review.Status != firewall.JobSucceeded || !strings.Contains(string(review.Result), `"baseline"`) {
+		t.Fatalf("review: %+v, %v", review, err)
+	}
+	if _, err := f.svc.LifecycleJob(ctx, 2, review.ID); err == nil {
+		t.Fatal("another operator can read a private review")
+	}
+	var report struct {
+		Review struct {
+			Findings []struct {
+				ID   string
+				Tier string
+			}
+		}
+	}
+	if err := json.Unmarshal(review.Result, &report); err != nil {
+		t.Fatal(err)
+	}
+	cleanupInput := firewall.LifecycleInput{RequestKey: key4, Kind: "cleanup", ReviewID: review.ID}
+	for _, finding := range report.Review.Findings {
+		if finding.Tier == "safe" {
+			cleanupInput.FindingIDs = []string{finding.ID}
+			break
+		}
+	}
+	if len(cleanupInput.FindingIDs) == 0 {
+		t.Fatal("fixture has no safe finding")
+	}
+	cleanup, err := f.svc.CreateLifecycleJob(ctx, 1, snapshotID, cleanupInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.work(t)
+	cleanup, err = f.svc.LifecycleJob(ctx, 1, cleanup.ID)
+	if err != nil || cleanup.Status != firewall.JobSucceeded {
+		t.Fatalf("cleanup: %+v, %v", cleanup, err)
+	}
+	var proof struct {
+		Verified bool
+		Script   struct {
+			Commands []string
+			Rollback []string
+		}
+	}
+	if err := json.Unmarshal(cleanup.Result, &proof); err != nil || !proof.Verified ||
+		!slices.Contains(proof.Script.Commands, "delete address unused-demo") || len(proof.Script.Rollback) == 0 {
+		t.Fatalf("cleanup proof or rollback: %+v, %v", proof, err)
+	}
+	migration, err = f.svc.LifecycleJob(ctx, 1, migration.ID)
+	if err != nil || migration.Status != firewall.JobSucceeded || !strings.Contains(string(migration.Result), `"fidelity"`) {
+		t.Fatalf("migration: %+v, %v", migration, err)
 	}
 }

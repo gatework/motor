@@ -89,12 +89,11 @@ func replace(tx *gorm.DB, controllerID int64, model, rows any) error {
 // storeNeighbors records the LLDP neighbors of each selected AP whose read
 // was complete; an AP with no neighbors gets an empty list.
 func storeNeighbors(tx *gorm.DB, c Collection, o observed) error {
-	byAP := o.neighbors()
-	for _, name := range o.lldpAPs {
-		if !slices.Contains(c.APNames, name) {
+	for _, name := range c.APNames {
+		n, ok := o.lldp[name]
+		if !ok {
 			continue
 		}
-		n := byAP[name]
 		if n == nil {
 			n = []Neighbor{}
 		}
@@ -152,7 +151,7 @@ func finish(tx *gorm.DB, id int64, status CollectionStatus, code string, results
 }
 
 // errorCode is the code shown for a failed collection.
-func (o observed) errorCode() string {
+func (o *observed) errorCode() string {
 	if o.status() != CollectionFailed {
 		return ""
 	}

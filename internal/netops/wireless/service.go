@@ -11,8 +11,7 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	"github.com/gatework/go-wireless/parser"
-	"github.com/gatework/go-wireless/vendors"
+	"github.com/gatework/wireless/vendors/h3c"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
@@ -90,7 +89,6 @@ type Service struct {
 	tasks       Enqueuer
 	inventory   Inventory
 	connections Connections
-	profiles    *parser.Registry
 	cfg         Config
 	now         func() time.Time
 }
@@ -100,7 +98,7 @@ type Service struct {
 func NewService(db *gorm.DB, tasks Enqueuer, inventory Inventory, connections Connections, cfg Config) *Service {
 	return &Service{
 		db: db, tasks: tasks, inventory: inventory, connections: connections,
-		profiles: vendors.NewBuiltinRegistry(), cfg: cfg.withDefaults(), now: time.Now,
+		cfg: cfg.withDefaults(), now: time.Now,
 	}
 }
 
@@ -158,6 +156,7 @@ type ControllerDetail struct {
 // the ungrouped controllers.
 type GroupCount struct {
 	GroupID     *int64 `json:"groupId"`
+	Name        string `json:"name"`
 	Controllers int    `json:"controllers"`
 }
 
@@ -199,9 +198,9 @@ func (s *Service) Controller(ctx context.Context, id int64) (ControllerDetail, e
 		return ControllerDetail{}, err
 	}
 	out := ControllerDetail{Device: d, SupportedDimensions: []string{}, DefaultDimensions: []string{}, APGroups: []string{}}
-	if p, ok := s.profile(ctx, id, d.Model); ok {
-		out.Platform = p.Platform()
-		out.SupportedDimensions = supported(p)
+	if c, err := s.connections.Effective(ctx, id); err == nil && c.Profile == h3c.Platform {
+		out.Platform = "h3c"
+		out.SupportedDimensions = slices.Clone(storedDimensions)
 		out.DefaultDimensions = slices.DeleteFunc(slices.Clone(out.SupportedDimensions), func(d string) bool { return d == DimLLDP })
 	}
 	if out.Coverage, err = s.coverage(ctx, id); err != nil {
@@ -231,18 +230,21 @@ func (s *Service) Groups(ctx context.Context) ([]GroupCount, error) {
 	if err != nil {
 		return nil, fmt.Errorf("wireless: groups: %w", err)
 	}
-	counts := map[int64]int{}
+	counts := map[int64]GroupCount{}
 	ungrouped := 0
 	for _, d := range all {
 		if d.GroupID == nil {
 			ungrouped++
 			continue
 		}
-		counts[*d.GroupID]++
+		g := counts[*d.GroupID]
+		g.GroupID, g.Name = d.GroupID, d.GroupName
+		g.Controllers++
+		counts[*d.GroupID] = g
 	}
 	out := make([]GroupCount, 0, len(counts)+1)
-	for id, n := range counts {
-		out = append(out, GroupCount{GroupID: &id, Controllers: n})
+	for _, group := range counts {
+		out = append(out, group)
 	}
 	slices.SortFunc(out, func(a, b GroupCount) int { return cmp.Compare(*a.GroupID, *b.GroupID) })
 	if ungrouped > 0 {
@@ -274,24 +276,6 @@ func (s *Service) controller(ctx context.Context, id int64) (device.Device, erro
 		return device.Device{}, ErrControllerNotFound
 	}
 	return d, nil
-}
-
-// profile returns the go-wireless parser profile for the controller's
-// effective connection profile.
-func (s *Service) profile(ctx context.Context, id int64, model string) (*parser.Profile, bool) {
-	c, err := s.connections.Effective(ctx, id)
-	if err != nil || c.Profile == "" {
-		return nil, false
-	}
-	return s.parserProfile(c.Profile, model)
-}
-
-func (s *Service) parserProfile(connectorProfile, model string) (*parser.Profile, bool) {
-	p, err := s.profiles.Fetch(connectorProfile, model)
-	if err != nil || !p.MatchesConnector(connectorProfile) {
-		return nil, false
-	}
-	return p, true
 }
 
 func (s *Service) coverage(ctx context.Context, id int64) ([]CoverageView, error) {
@@ -372,19 +356,4 @@ func (s *Service) summaries(ctx context.Context, ids []int64) (map[int64]Control
 		out[last[i].ControllerID] = r
 	}
 	return out, nil
-}
-
-// supported lists the stored dimensions profile can collect.
-func supported(p *parser.Profile) []string {
-	have := map[string]bool{}
-	for _, d := range p.Dimensions() {
-		have[string(d)] = true
-	}
-	out := []string{}
-	for _, d := range storedDimensions {
-		if have[d] {
-			out = append(out, d)
-		}
-	}
-	return out
 }

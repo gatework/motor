@@ -2,43 +2,23 @@ package firewall
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/firemon/config"
-	"github.com/gatework/firemon/vendors"
+	"github.com/gatework/firemon/vendors/hillstone"
+	"github.com/gatework/firemon/vendors/paloalto"
+	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
 
 // Vendors lists the configuration dialects firemon parses.
-var Vendors = []string{"paloalto", "srx", "huawei", "hillstone", "fortinet", "netscreen", "asa"}
+var Vendors = []string{"hillstone", "paloalto"}
 
-// profileVendors maps the net-connector profiles motor can capture from to
-// the firemon dialect of their running configuration.
-var profileVendors = map[string]string{
-	"fortinet":  "fortinet",
-	"hillstone": "hillstone",
-	"huawei":    "huawei",
-	"juniper":   "srx",
-	"palo_alto": "paloalto",
-}
-
-// vendorHints infers a dialect from inventory vendor, OS and model text, in
-// order; the first match wins.
-var vendorHints = []struct{ hint, vendor string }{
-	{"palo", "paloalto"}, {"pan-os", "paloalto"},
-	{"screenos", "netscreen"}, {"netscreen", "netscreen"},
-	{"junos", "srx"}, {"juniper", "srx"}, {"srx", "srx"},
-	{"fortigate", "fortinet"}, {"fortinet", "fortinet"}, {"fortios", "fortinet"},
-	{"hillstone", "hillstone"}, {"stoneos", "hillstone"},
-	{"huawei", "huawei"}, {"usg", "huawei"},
-	{"asa", "asa"},
-}
+var profileVendors = map[string]string{"hillstone": "hillstone", "palo_alto": "paloalto"}
+var vendorHints = []struct{ hint, vendor string }{{"palo", "paloalto"}, {"pan-os", "paloalto"}, {"hillstone", "hillstone"}, {"stoneos", "hillstone"}}
 
 // inferVendor returns the dialect inventory suggests, or "".
 func inferVendor(d device.Device) string {
@@ -68,30 +48,37 @@ func instanceOf(key string) int64 {
 	return id
 }
 
-// parseConfig parses native configuration text for inst. complete asserts
-// the capture was fully received; the graph may still be incomplete when
-// the parser meets syntax it does not model.
-func parseConfig(ctx context.Context, inst Instance, text string, complete bool, capturedAt *time.Time, maxBytes int) (*fm.Firewall, error) {
+// parseConfig compiles one supported vendor's configuration for offline evaluation.
+func parseConfig(ctx context.Context, inst Instance, text string, maxBytes int) (*fm.Firewall, error) {
 	if len(text) > maxBytes {
 		return nil, ErrConfigTooLarge
 	}
 	if strings.TrimSpace(text) == "" {
 		return nil, ErrConfigEmpty
 	}
-	meta := fm.Metadata{Device: deviceKey(inst.ID), Vendor: inst.Vendor, Context: inst.Context}
-	if capturedAt != nil {
-		meta.CapturedAt = capturedAt.UTC()
-	}
-	p := vendors.Parser{Limits: config.Limits{MaxBytes: maxBytes}}
-	fw, err := p.Parse(ctx, config.Source{Text: text, Complete: complete}, meta)
-	switch {
-	case err == nil:
-		return fw, nil
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("firewall: parse: %w", err)
-	case errors.Is(err, vendors.ErrUnsupported):
+	}
+	limits := parse.Limits{MaxBytes: maxBytes}
+	var cfg *fm.Config
+	var err error
+	switch inst.Vendor {
+	case "hillstone":
+		cfg, err = hillstone.New(hillstone.Options{Limits: limits}).Parse(text)
+	case "paloalto":
+		cfg, err = paloalto.New(paloalto.Options{Limits: limits}).Parse(text)
+	default:
 		return nil, ErrVendor
 	}
-	// Parser errors may quote configuration text; keep only the class.
-	return nil, ErrConfigInvalid
+	if err != nil {
+		return nil, ErrConfigInvalid
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, fmt.Errorf("firewall: compile: %w", err)
+	}
+	fw, err := fm.Compile(cfg)
+	if err != nil {
+		return nil, ErrConfigInvalid
+	}
+	return fw, nil
 }

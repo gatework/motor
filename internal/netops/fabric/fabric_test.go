@@ -2,6 +2,7 @@ package fabric_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -13,13 +14,12 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	"github.com/gatework/go-vxlan/collect"
-	"github.com/gatework/net-connector/connector"
-
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/fabric"
+	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
+	"github.com/gatework/netops/evidence"
 )
 
 const gateway = "10.10.0.1/24"
@@ -67,24 +67,30 @@ type session struct {
 	ip  string
 }
 
-func (s session) Read(_ context.Context, command string) (collect.Capture, error) {
+func (s session) Read(_ context.Context, command string) (string, error) {
 	s.net.mu.Lock()
 	defer s.net.mu.Unlock()
-	now := time.Now().UTC()
 	body := ""
 	if command == "show running-config" {
 		body = s.net.configs[s.ip]
 	}
-	return collect.Capture{Body: body, Complete: true, StartedAt: &now, CompletedAt: &now}, nil
+	return body, nil
 }
 
-func (s session) Execute(context.Context, connector.Script) (connector.Result, error) {
+func (s session) Execute(_ context.Context, script access.Script) (access.Result, error) {
 	s.net.mu.Lock()
 	defer s.net.mu.Unlock()
+	if s.net.execErr != nil {
+		return access.Result{}, s.net.execErr
+	}
 	if w := s.net.writes[s.ip]; w != nil {
 		s.net.configs[s.ip] = w(s.net.configs[s.ip])
 	}
-	return connector.Result{}, s.net.execErr
+	res := access.Result{Accepted: len(script)}
+	for _, cmd := range script {
+		res.Attempts = append(res.Attempts, access.Attempt{Command: cmd.Text, Written: len(cmd.Text) + 1, Complete: true})
+	}
+	return res, nil
 }
 
 func (n *network) dial(ctx context.Context, t access.Target, run func(context.Context, fabric.Conversation) error) error {
@@ -218,6 +224,11 @@ func TestCollection_StoresEvidenceAndAssesses(t *testing.T) {
 	if got.Status != fabric.CollectionSucceeded || got.CompleteCount != 3 {
 		t.Fatalf("collection = %s with %d complete; want succeeded with 3", got.Status, got.CompleteCount)
 	}
+	for _, target := range got.Targets {
+		if len(target.Capacity) != 2 || target.Capacity[0].Name != "VLAN" || target.Capacity[0].Used < 1 || target.Capacity[0].Total != 0 {
+			t.Fatalf("configuration-only capacity = %+v", target.Capacity)
+		}
+	}
 	if err := f.leases.Acquire(ctx, f.leaf["SZX9-LEF02"].ID, "probe", time.Minute); err != nil {
 		t.Fatalf("device after collection: Acquire() = %v, want the read lease released", err)
 	}
@@ -298,7 +309,7 @@ func TestChange_Execution(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ch.Status != fabric.ChangeDraft || len(ch.Targets) != 1 || ch.Targets[0].Commands[2] != "  ip address "+gateway {
+			if ch.Status != fabric.ChangeDraft || len(ch.Targets) != 1 || ch.Targets[0].Commands[2] != "ip address "+gateway {
 				t.Fatalf("CreateChange() = %+v", ch)
 			}
 			ip := f.leaf["SZX9-LEF02"].IP
@@ -306,7 +317,11 @@ func TestChange_Execution(t *testing.T) {
 			if tt.drift {
 				f.net.configs[ip] = strings.Replace(f.net.configs[ip], "LEAF-2", "LEAF-2B", 1)
 			}
-			if err := f.svc.ExecuteChange(ctx, 1, ch.ID, ch.Version); err != nil {
+			reviewed, err := f.svc.ApproveChange(ctx, 2, ch.ID, fabric.Review{Version: ch.Version, WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Hour)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.svc.ExecuteChange(ctx, 1, ch.ID, reviewed.Version); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.runner.RunChange(ctx, ch.ID); err != nil {
@@ -331,6 +346,126 @@ func TestChange_Execution(t *testing.T) {
 	}
 }
 
+func TestChange_LegacyPlanRequiresNewPreview(t *testing.T) {
+	t.Parallel()
+	f := setup(t, true)
+	ctx := t.Context()
+	f.collect(t, "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
+	ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
+		ChangeSpec: f.gatewaySpec("SZX9-LEF02"), RequestKey: "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a02",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	review := fabric.Review{Version: ch.Version, WindowStart: now.Add(-time.Hour), WindowEnd: now.Add(time.Hour)}
+	approved, err := f.svc.ApproveChange(ctx, 2, ch.ID, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldPlan = `{"schema_version":2,"platform":"cisco_nxos","changes":{}}`
+	if err := f.db.WithContext(ctx).Model(&fabric.ChangeTarget{}).Where("change_id = ?", ch.ID).
+		Updates(map[string]any{"plan": oldPlan, "plan_sha256": string(evidence.DigestString(oldPlan))}).Error; err != nil {
+		t.Fatal(err)
+	}
+	err = f.svc.ExecuteChange(ctx, 1, ch.ID, approved.Version)
+	if e, ok := errors.AsType[*apperr.Error](err); !ok || e.Reason != "fabric.plan_unavailable" {
+		t.Fatalf("ExecuteChange(legacy) = %v", err)
+	}
+	// A task queued before the deployment still must fail without a write.
+	if err := f.db.WithContext(ctx).Model(&fabric.Change{}).Where("id = ?", ch.ID).
+		Update("status", fabric.ChangeQueued).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runner.RunChange(ctx, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.Change(ctx, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := got.Targets[0]
+	if got.Status != fabric.ChangeFailed || target.Attempted || target.ErrorCode != "plan_invalid" || len(target.Receipts) != 0 {
+		t.Fatalf("legacy change = %s, target = %+v", got.Status, target)
+	}
+}
+
+func TestCollection_LegacyEvidenceRequiresRecollection(t *testing.T) {
+	t.Parallel()
+	f := setup(t, false)
+	ctx := t.Context()
+	d := f.leaf["SZX9-LEF01"]
+	now := time.Now()
+	old := fabric.Observation{DeviceID: d.ID, Dimension: "configuration", Status: "complete", AttemptStatus: "complete",
+		ObservedAt: now, AttemptedAt: now, Data: json.RawMessage(`{"status":"complete","records":[{}]}`)}
+	if err := f.db.WithContext(ctx).Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	a := fabric.Assessment{FabricID: f.fabric.ID, ResultHash: "legacy", Complete: true, Highest: "high",
+		Counts: map[string]int{"high": 1}, Skipped: json.RawMessage("[]"), CreatedAt: now, CheckedAt: now}
+	if err := f.db.WithContext(ctx).Create(&a).Error; err != nil {
+		t.Fatal(err)
+	}
+	finding := fabric.Finding{AssessmentID: a.ID, DeviceID: &d.ID, Scope: "device", Severity: "high", Data: json.RawMessage("{}")}
+	if err := f.db.WithContext(ctx).Create(&finding).Error; err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := f.svc.Nodes(ctx, f.fabric.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range nodes {
+		if n.DeviceID == d.ID && (n.Coverage["configuration"] != "not_requested" || n.ObservedAt != nil || len(n.Counts) != 0) {
+			t.Fatalf("legacy node = %+v", n)
+		}
+	}
+	active, err := f.svc.Findings(ctx, f.fabric.ID, fabric.FindingFilter{})
+	if err != nil || active.Count != 0 {
+		t.Fatalf("current findings for legacy assessment = %d, %v", active.Count, err)
+	}
+	history, err := f.svc.Findings(ctx, f.fabric.ID, fabric.FindingFilter{AssessmentID: a.ID})
+	if err != nil || history.Count != 1 {
+		t.Fatalf("historical findings = %d, %v", history.Count, err)
+	}
+}
+
+func TestChange_ApprovalExpiresWhileQueued(t *testing.T) {
+	t.Parallel()
+	f := setup(t, true)
+	ctx := t.Context()
+	f.collect(t, "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
+	ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
+		ChangeSpec: f.gatewaySpec("SZX9-LEF02"), RequestKey: "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a02",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	review := fabric.Review{Version: ch.Version, WindowStart: now.Add(-time.Hour), WindowEnd: now.Add(time.Hour)}
+	approved, err := f.svc.ApproveChange(ctx, 2, ch.ID, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.ExecuteChange(ctx, 1, ch.ID, approved.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.WithContext(ctx).Model(&fabric.Change{}).Where("id = ?", ch.ID).
+		Update("window_end", now.Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runner.RunChange(ctx, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.Change(ctx, ch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := got.Targets[0]
+	if got.Status != fabric.ChangeCancelled || target.Attempted || target.ErrorCode != "approval_window_closed" {
+		t.Fatalf("change = %s, target = %+v", got.Status, target)
+	}
+}
+
 func TestChange_RequiresEnabledAndStopsAfterFailure(t *testing.T) {
 	t.Parallel()
 	f := setup(t, false)
@@ -351,7 +486,11 @@ func TestChange_RequiresEnabledAndStopsAfterFailure(t *testing.T) {
 		fabric.Config{ChangesEnabled: true, DeviceTimeout: time.Minute})
 	runner := fabric.NewRunner(enabled, f.leases, f.net.dial, slog.New(slog.DiscardHandler))
 	f.net.execErr = errors.New("refused") // nothing written: the first target fails cleanly
-	if err := enabled.ExecuteChange(ctx, 1, ch.ID, ch.Version); err != nil {
+	reviewed, err := enabled.ApproveChange(ctx, 2, ch.ID, fabric.Review{Version: ch.Version, WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enabled.ExecuteChange(ctx, 1, ch.ID, reviewed.Version); err != nil {
 		t.Fatal(err)
 	}
 	if err := enabled.ExecuteChange(ctx, 1, ch.ID, ch.Version+1); !errors.Is(err, fabric.ErrChangeNotDraft) {

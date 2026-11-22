@@ -61,6 +61,9 @@ func (s *Service) CreateCollection(ctx context.Context, actor int64, in Collecti
 	if len(insts) != len(ids) {
 		return Collection{}, ErrInstanceNotFound
 	}
+	if slices.ContainsFunc(insts, func(i Instance) bool { return i.DeviceID == nil }) {
+		return Collection{}, ErrOfflineInstance
+	}
 	c := Collection{
 		Kind: in.Kind, Status: CollectionQueued, RequestKey: in.RequestKey, PayloadHash: hash,
 		TargetCount: len(insts), CreatedBy: actor,
@@ -71,7 +74,7 @@ func (s *Service) CreateCollection(ctx context.Context, actor int64, in Collecti
 			return writeError(err, ErrKeyReused, nil, "create collection")
 		}
 		for _, i := range insts {
-			targets = append(targets, CollectionTarget{CollectionID: c.ID, InstanceID: i.ID, DeviceID: i.DeviceID, Status: TargetPending})
+			targets = append(targets, CollectionTarget{CollectionID: c.ID, InstanceID: i.ID, DeviceID: *i.DeviceID, Status: TargetPending})
 		}
 		if err := tx.Create(&targets).Error; err != nil {
 			return fmt.Errorf("firewall: create targets: %w", err)
@@ -208,8 +211,11 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 	if err := r.svc.db.WithContext(ctx).Select("kind").Take(&c, tg.CollectionID).Error; err != nil {
 		return TargetFailed, "internal", nil
 	}
+	if inst.DeviceID == nil {
+		return TargetFailed, "device_not_ready", nil
+	}
 	kind := c.Kind
-	target, err := r.resolver.Resolve(ctx, inst.DeviceID, access.ModeRead)
+	target, err := r.resolver.Resolve(ctx, *inst.DeviceID, access.ModeRead)
 	if err != nil {
 		return TargetFailed, "device_not_ready", nil
 	}
@@ -217,7 +223,7 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 		return TargetFailed, "profile_unsupported", nil
 	}
 	holder := "firewall.collection:" + strconv.FormatInt(tg.ID, 10)
-	if err := r.leases.Acquire(ctx, inst.DeviceID, holder, r.svc.cfg.CollectTimeout+time.Minute); err != nil {
+	if err := r.leases.Acquire(ctx, *inst.DeviceID, holder, r.svc.cfg.CollectTimeout+time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
 			return TargetFailed, "device_quarantined", nil
 		}
@@ -225,7 +231,7 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 	}
 	text, code := r.read(ctx, target, kind)
 	// Nothing was written, so the outcome is always known.
-	if err := r.leases.Release(ctx, inst.DeviceID, holder, access.OutcomeKnown, ""); err != nil {
+	if err := r.leases.Release(ctx, *inst.DeviceID, holder, access.OutcomeKnown, ""); err != nil {
 		r.log.WarnContext(ctx, "firewall collection lease release failed", slog.Int64("target_id", tg.ID), slog.Any("error", err))
 	}
 	if code != "" {

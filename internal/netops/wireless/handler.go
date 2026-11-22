@@ -13,6 +13,7 @@ import (
 const (
 	PermList    = "network:wireless:list"
 	PermQuery   = "network:wireless:query"
+	PermAction  = "network:wireless:action"
 	PermCollect = "network:wireless:collect"
 	PermEdit    = "network:wireless:edit"
 	PermImport  = "network:wireless:import"
@@ -22,7 +23,7 @@ const (
 // Permissions returns the permission tree nodes wireless declares.
 func Permissions() []authz.Permission {
 	return authz.Resource("network", "network:wireless", "无线管理", 8,
-		authz.ActionList, authz.ActionQuery, authz.Action{Name: "collect", Label: "采集"}, authz.ActionEdit,
+		authz.ActionList, authz.ActionQuery, authz.Action{Name: "action", Label: "客户端操作"}, authz.Action{Name: "collect", Label: "采集"}, authz.ActionEdit,
 		authz.Action{Name: "import", Label: "导入"}, authz.ActionExport)
 }
 

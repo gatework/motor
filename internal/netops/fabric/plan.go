@@ -2,23 +2,30 @@ package fabric
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 
-	vxlan "github.com/gatework/go-vxlan"
-	vchange "github.com/gatework/go-vxlan/change"
-	vfabric "github.com/gatework/go-vxlan/fabric"
+	sdk "github.com/gatework/fabric"
+	fabricdevice "github.com/gatework/fabric/device"
+	fabricplan "github.com/gatework/fabric/plan"
+	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/netops/change"
+	netdevice "github.com/gatework/netops/device"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 )
 
-// planItem is the item ID of the single change in a stored execution plan.
-const planItem = "change"
+const (
+	kindSVIGateway = "svi_gateway_add"
+	kindVLANVNI    = "vlan_vni_add"
+	kindSVIACL     = "svi_acl"
+)
 
 // Candidate groups.
 const (
@@ -28,7 +35,7 @@ const (
 )
 
 // ChangeSpec describes an increment: the standard leaf whose configuration
-// defines the business values, the go-vxlan kind, the VNI and, for ACLs,
+// defines the business values, the kind, the VNI and, for ACLs,
 // the direction. Omitted targets mean every other leaf; an explicit empty
 // list is rejected.
 type ChangeSpec struct {
@@ -75,10 +82,16 @@ type plannedTarget struct {
 
 // source holds the business values read from the standard leaf.
 type source struct {
-	vrf, address string
-	acl          string
-	entries      []vfabric.ACLEntry
-	groups       map[string][]string
+	vrf     string
+	address netip.Prefix
+}
+
+// targetPlan classifies a target and describes the specific SDK operations.
+type targetPlan struct {
+	vlan   sdk.VLAN
+	ops    []fabricplan.Op
+	group  string
+	reason string
 }
 
 // ChangeCandidates classifies the targets of an increment against their
@@ -107,10 +120,10 @@ func (s *Service) plan(ctx context.Context, fabricID int64, spec ChangeSpec) ([]
 	if spec.TargetDeviceIDs != nil && len(spec.TargetDeviceIDs) == 0 {
 		return nil, ErrTargets.WithMessage("目标设备列表不能为空")
 	}
-	if (spec.Kind == string(vchange.KindSVIACL)) != (spec.Direction != "") {
+	if (spec.Kind == kindSVIACL) != (spec.Direction != "") {
 		return nil, ErrTargets.WithMessage("ACL 变更必须且只有 ACL 变更可以指定方向")
 	}
-	m, err := s.loadModel(ctx, fabricID, string(vfabric.DimConfiguration))
+	m, err := s.loadModel(ctx, fabricID, string(fabricdevice.DimConfig))
 	if err != nil {
 		return nil, err
 	}
@@ -119,21 +132,24 @@ func (s *Service) plan(ctx context.Context, fabricID int64, spec ChangeSpec) ([]
 		byID[d.ID] = d
 	}
 	src, ok := byID[spec.SourceDeviceID]
-	if !ok || roleOf(src) != vfabric.RoleLeaf {
+	if !ok || roleOf(src) != sdk.RoleLeaf {
 		return nil, ErrSource.WithMessage("标准设备必须是本 Fabric 的 Leaf")
 	}
-	_, srcCfg, err := configuration(m.obs[src.ID][string(vfabric.DimConfiguration)], m.fabric, s.now())
+	srcCfg, err := configuration(m.obs[src.ID][string(fabricdevice.DimConfig)], m.fabric, s.now())
 	if err != nil {
 		return nil, ErrSource.WithMessage("标准设备没有完整且最新的配置证据，请先采集")
 	}
-	values, err := deriveSource(srcCfg, spec)
-	if err != nil {
-		return nil, err
+	var values source
+	if spec.Kind != kindSVIACL {
+		values, err = deriveSource(srcCfg, sdk.VNI(spec.VNI))
+		if err != nil {
+			return nil, err
+		}
 	}
 	ids := spec.TargetDeviceIDs
 	if ids == nil {
 		for _, d := range m.devices {
-			if d.ID != src.ID && roleOf(d) == vfabric.RoleLeaf {
+			if d.ID != src.ID && roleOf(d) == sdk.RoleLeaf {
 				ids = append(ids, d.ID)
 			}
 		}
@@ -164,31 +180,22 @@ func (s *Service) candidate(ctx context.Context, m model, byID map[int64]device.
 	case id == spec.SourceDeviceID:
 		c.Reason = "source_device"
 		return c
-	case roleOf(d) != vfabric.RoleLeaf:
+	case roleOf(d) != sdk.RoleLeaf:
 		c.Reason = "not_leaf"
 		return c
 	}
-	record, cfg, err := configuration(m.obs[id][string(vfabric.DimConfiguration)], m.fabric, s.now())
+	cfg, err := configuration(m.obs[id][string(fabricdevice.DimConfig)], m.fabric, s.now())
 	if err != nil {
 		c.Reason = "evidence_unavailable"
 		return c
 	}
-	change, vlan, reason := targetChange(cfg, spec, src)
-	if vlan > 0 {
+	target := targetChange(cfg, spec, src)
+	if target.vlan > 0 {
+		vlan := int(target.vlan)
 		c.VLAN = &vlan
 	}
-	switch {
-	case change == nil:
-		c.Reason = reason
-		return c
-	case change.Satisfied(cfg) == nil:
-		c.group, c.Reason = groupUnchanged, "already_consistent"
-		return c
-	case change.Validate() != nil:
-		c.Reason = "change_invalid"
-		return c
-	case change.Eligible(cfg) != nil:
-		c.Reason = ineligibleReason(cfg, spec, src, vlan)
+	if target.group != groupReady {
+		c.group, c.Reason = target.group, target.reason
 		return c
 	}
 	resolved, err := s.resolver.Resolve(ctx, id, access.ModeWrite)
@@ -200,7 +207,7 @@ func (s *Service) candidate(ctx context.Context, m model, byID map[int64]device.
 		c.Reason = "unsupported_platform"
 		return c
 	}
-	p, err := bindPlan(d, resolved.Profile, vlan, record, change)
+	p, err := bindPlan(d, resolved.Profile, int(target.vlan), cfg, target.ops, s.now())
 	if err != nil {
 		c.Reason = "plan_invalid"
 		return c
@@ -210,127 +217,165 @@ func (s *Service) candidate(ctx context.Context, m model, byID map[int64]device.
 }
 
 // deriveSource reads the business values of the VNI on the standard leaf.
-func deriveSource(cfg *vfabric.Configuration, spec ChangeSpec) (source, error) {
-	vlans := cfg.VLANsForVNI(spec.VNI)
+func deriveSource(cfg *fabricdevice.Config, vni sdk.VNI) (source, error) {
+	vlans := vlansForVNI(cfg, vni)
 	if len(vlans) != 1 {
 		return source{}, ErrSource.WithMessage("标准设备上该 VNI 没有唯一的 VLAN 映射")
 	}
-	svi, ok := cfg.Interfaces[sviName(vlans[0])]
+	svi, ok := cfg.Interfaces[vlans[0].SVI()]
 	if !ok {
 		return source{}, ErrSource.WithMessage("标准设备上该 VNI 没有 SVI")
 	}
-	if spec.Kind != string(vchange.KindSVIACL) {
-		if svi.VRF == "" || len(svi.Addresses) != 1 {
-			return source{}, ErrSource.WithMessage("标准设备的 SVI 没有唯一的 VRF 网关地址")
-		}
-		return source{vrf: svi.VRF, address: svi.Addresses[0]}, nil
+	addr, found := svi.Primary()
+	if !found || !addr.Addr().Is4() || svi.VRF == "" || len(svi.Addresses) != 1 || len(svi.Secondary) != 0 {
+		return source{}, ErrSource.WithMessage("标准设备的 SVI 没有唯一的 VRF 网关地址")
 	}
-	name := svi.ACLBindings[spec.Direction]
-	if name == "" {
-		return source{}, ErrSource.WithMessage("标准设备的 SVI 在该方向没有绑定 ACL")
-	}
-	policy, defined := cfg.ResolveACL(name)
-	if !defined || policy == nil {
-		return source{}, ErrSource.WithMessage("标准设备的 ACL 规则或依赖无法验证")
-	}
-	return source{acl: name, entries: slices.Clone(cfg.ACLs[name]), groups: policy.AddressGroups}, nil
+	return source{vrf: svi.VRF, address: addr}, nil
 }
 
-// targetChange builds the typed change for one target configuration, or
-// returns why none can be built.
-func targetChange(cfg *vfabric.Configuration, spec ChangeSpec, src source) (vchange.Change, int, string) {
-	vlans := cfg.VLANsForVNI(spec.VNI)
-	if len(vlans) > 1 {
-		return nil, 0, "vlan_mapping_ambiguous"
+func vlansForVNI(cfg *fabricdevice.Config, vni sdk.VNI) []sdk.VLAN {
+	var found []sdk.VLAN
+	for vlan, def := range cfg.VLANs {
+		if def.VNI == vni {
+			found = append(found, vlan)
+		}
 	}
-	if len(vlans) == 0 && spec.Kind != string(vchange.KindVLANVNI) {
-		return nil, 0, "vlan_mapping_missing"
+	return found
+}
+
+// targetChange only adds a missing gateway or maps the VLAN already hosting
+// that gateway. It never replaces existing addresses or renumbers a VLAN.
+func targetChange(cfg *fabricdevice.Config, spec ChangeSpec, src source) targetPlan {
+	if spec.Kind == kindSVIACL {
+		// The SDK counts ACL entries without representing their rules and
+		// dependencies, so an identical ACL cannot be proven.
+		return blockedPlan(0, "acl_verification_unsupported")
+	}
+	vni := sdk.VNI(spec.VNI)
+	if !vni.Valid() {
+		return blockedPlan(0, "change_invalid")
+	}
+	vlans := vlansForVNI(cfg, vni)
+	if len(vlans) > 1 {
+		return blockedPlan(0, "vlan_mapping_ambiguous")
 	}
 	switch spec.Kind {
-	case string(vchange.KindSVIGateway):
-		return vchange.SVIGateway{VLAN: vlans[0], VNI: spec.VNI, VRF: src.vrf, Address: src.address}, vlans[0], ""
-	case string(vchange.KindSVIACL):
-		return vchange.SVIACL{
-			VLAN: vlans[0], VNI: spec.VNI, ACL: src.acl, Direction: spec.Direction,
-			Entries: src.entries, AddressGroups: src.groups, CreateACL: false,
-		}, vlans[0], ""
-	case string(vchange.KindVLANVNI):
-		if len(vlans) == 1 {
-			return vchange.VLANVNI{VLAN: vlans[0], VNI: spec.VNI, VRF: src.vrf, Address: src.address}, vlans[0], ""
+	case kindSVIGateway:
+		if len(vlans) == 0 {
+			return blockedPlan(0, "vlan_mapping_missing")
 		}
-		var hits []int
-		for key, mapped := range cfg.VLANVNIs {
-			vlan, err := strconv.Atoi(key)
-			svi, ok := cfg.Interfaces[sviName(vlan)]
-			if err == nil && mapped == nil && ok && svi.VRF == src.vrf && slices.Equal(svi.Addresses, []string{src.address}) {
-				hits = append(hits, vlan)
-			}
-		}
-		if len(hits) != 1 {
-			return nil, 0, "no_unique_vlan_with_gateway"
-		}
-		return vchange.VLANVNI{VLAN: hits[0], VNI: spec.VNI, VRF: src.vrf, Address: src.address}, hits[0], ""
+		return gatewayChange(cfg, vlans[0], src)
+	case kindVLANVNI:
+		return mappingChange(cfg, vlans, vni, src)
+	default:
+		return blockedPlan(0, "kind_unsupported")
 	}
-	return nil, 0, "kind_unsupported"
 }
 
-// ineligibleReason explains the most likely reason go-vxlan refused the
-// change, for the operator.
-func ineligibleReason(cfg *vfabric.Configuration, spec ChangeSpec, src source, vlan int) string {
-	svi, ok := cfg.Interfaces[sviName(vlan)]
+func gatewayChange(cfg *fabricdevice.Config, vlan sdk.VLAN, src source) targetPlan {
+	svi, ok := cfg.Interfaces[vlan.SVI()]
+	if !ok {
+		return blockedPlan(vlan, "svi_missing")
+	}
+	if reason := gatewayContext(svi, src); reason != "" {
+		return blockedPlan(vlan, reason)
+	}
+	if len(svi.Addresses) != 0 {
+		return targetPlan{vlan: vlan, group: groupUnchanged, reason: "already_consistent"}
+	}
+	have := fabricplan.SVI{Admin: svi.Admin, MTU: svi.MTU, VRF: svi.VRF, Anycast: svi.Anycast, IPForward: svi.IPForward, ACLIn: svi.ACLIn}
+	want := have
+	want.Address = src.address
+	ops := []fabricplan.Op{fabricplan.SVIOp{VLAN: vlan, Have: &have, Want: &want}}
+	return safeTarget(cfg, vlan, ops)
+}
+
+func mappingChange(cfg *fabricdevice.Config, mapped []sdk.VLAN, vni sdk.VNI, src source) targetPlan {
+	if len(mapped) == 1 {
+		vlan := mapped[0]
+		if reason := gatewayContext(cfg.Interfaces[vlan.SVI()], src); reason != "" {
+			return blockedPlan(vlan, reason)
+		}
+		if !slices.Equal(cfg.Interfaces[vlan.SVI()].Addresses, []netip.Prefix{src.address}) {
+			return blockedPlan(vlan, "gateway_conflict")
+		}
+		return targetPlan{vlan: vlan, group: groupUnchanged, reason: "already_consistent"}
+	}
+	var candidates []sdk.VLAN
+	for vlan, have := range cfg.VLANs {
+		svi := cfg.Interfaces[vlan.SVI()]
+		if have.VNI == 0 && gatewayContext(svi, src) == "" && slices.Equal(svi.Addresses, []netip.Prefix{src.address}) {
+			candidates = append(candidates, vlan)
+		}
+	}
+	if len(candidates) != 1 {
+		return blockedPlan(0, "no_unique_vlan_with_gateway")
+	}
+	vlan := candidates[0]
+	have := cfg.VLANs[vlan]
+	want := have
+	want.VNI = vni
+	return safeTarget(cfg, vlan, []fabricplan.Op{fabricplan.VLANOp{VLAN: vlan, Have: &have, Want: &want}})
+}
+
+func gatewayContext(svi fabricdevice.Interface, src source) string {
 	switch {
-	case !ok:
-		return "svi_missing"
-	case spec.Kind == string(vchange.KindSVIACL):
-		if bound := svi.ACLBindings[spec.Direction]; bound != "" && bound != src.acl {
-			return "acl_bound_differently"
-		}
-		if _, defined := cfg.ACLs[src.acl]; !defined {
-			return "acl_missing"
-		}
-		return "acl_differs"
 	case svi.VRF != src.vrf:
 		return "vrf_differs"
-	case len(svi.Addresses) > 0 && !slices.Equal(svi.Addresses, []string{src.address}):
+	case !svi.Anycast:
+		return "ineligible"
+	case len(svi.Secondary) != 0 || (len(svi.Addresses) > 0 && !slices.Equal(svi.Addresses, []netip.Prefix{src.address})):
 		return "gateway_conflict"
 	}
-	return "ineligible"
+	return ""
 }
 
-// bindPlan binds a change to the target and its configuration fingerprint
-// as a go-vxlan execution plan, and validates it the way execution will.
-func bindPlan(d device.Device, profile string, vlan int, record vxlan.Record, c vchange.Change) (plannedTarget, error) {
-	fingerprint, err := vxlan.Fingerprint(record)
+func blockedPlan(vlan sdk.VLAN, reason string) targetPlan {
+	return targetPlan{vlan: vlan, group: groupBlocked, reason: reason}
+}
+
+func safeTarget(cfg *fabricdevice.Config, vlan sdk.VLAN, ops []fabricplan.Op) targetPlan {
+	if !vlan.Valid() || fabricplan.Safe(cfg, ops) != nil {
+		return blockedPlan(vlan, "ineligible")
+	}
+	return targetPlan{vlan: vlan, ops: ops, group: groupReady}
+}
+
+// bindPlan persists a change envelope with the exact configuration digest.
+func bindPlan(d device.Device, profile string, vlan int, cfg *fabricdevice.Config, ops []fabricplan.Op, now time.Time) (plannedTarget, error) {
+	changes, err := fabricplan.NewChangeset(ops, nxos.Renderer{})
 	if err != nil {
-		return plannedTarget{}, fmt.Errorf("fabric: fingerprint %d: %w", d.ID, err)
+		return plannedTarget{}, fmt.Errorf("fabric: build changeset: %w", err)
 	}
-	rec, err := vchange.Record(c)
-	if err != nil {
-		return plannedTarget{}, fmt.Errorf("fabric: encode change: %w", err)
-	}
-	script, err := c.Render()
-	if err != nil {
-		return plannedTarget{}, fmt.Errorf("fabric: render change: %w", err)
-	}
-	item := vxlan.Record{
-		"schema_version": 1, "platform": platformNXOS,
-		"device":                 vxlan.Record{"host": hostOf(d), "name": d.Name},
-		"expected_config_sha256": fingerprint, "change": rec,
-		"commands": script.Commands, "rollback": script.Rollback,
-	}
-	body, err := json.Marshal(vxlan.Record{"schema_version": 2, "platform": platformNXOS, "changes": vxlan.Record{planItem: item}})
-	if err != nil {
-		return plannedTarget{}, fmt.Errorf("fabric: encode plan: %w", err)
-	}
-	plan, err := vchange.NewExecutionPlan(body, planItem)
+	target := planDevice(d, profile)
+	plan, err := fabricplan.NewPlan(change.Meta{ID: target.ID, Created: now}, target, cfg, changes)
 	if err != nil {
 		return plannedTarget{}, fmt.Errorf("fabric: bind plan: %w", err)
 	}
-	sum := sha256.Sum256(body)
+	envelope, err := plan.Envelope()
+	if err != nil {
+		return plannedTarget{}, fmt.Errorf("fabric: build plan envelope: %w", err)
+	}
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		return plannedTarget{}, fmt.Errorf("fabric: encode plan: %w", err)
+	}
+	script := plan.Script()
 	return plannedTarget{
-		device: d, profile: profile, vlan: vlan, plan: body, planSHA256: hex.EncodeToString(sum[:]),
-		fingerprint: fingerprint, commands: plan.Commands(), rollback: plan.Rollback(),
+		device: d, profile: profile, vlan: vlan, plan: body, planSHA256: string(evidence.DigestOf(body)),
+		fingerprint: string(plan.Baseline()), commands: commandTexts(script.Commands), rollback: commandTexts(script.Rollback),
 	}, nil
 }
 
-func sviName(vlan int) string { return "Vlan" + strconv.Itoa(vlan) }
+func planDevice(d device.Device, profile string) netdevice.Device {
+	addr, _ := netip.ParseAddr(hostOf(d))
+	return netdevice.Device{ID: strconv.FormatInt(d.ID, 10), Name: d.Name, Mgmt: addr, Platform: profile}.Normalize()
+}
+
+func commandTexts(commands []change.Command) []string {
+	out := make([]string, 0, len(commands))
+	for _, cmd := range commands {
+		out = append(out, cmd.Text)
+	}
+	return out
+}

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/gatework/go-wireless/parser"
 )
 
 // Health outcomes. Unknown covers incomplete or stale evidence and facts
@@ -182,11 +180,23 @@ func clientHealth(r healthRow) string {
 }
 
 func onlineHealth(status string) string {
-	switch parser.OnlineStatus(status) {
+	switch onlineStatus(status) {
 	case "online":
 		return healthHealthy
 	case "offline":
 		return healthAffected
 	}
 	return healthUnknown
+}
+
+// onlineStatus maps current and previously stored vendor states to API states.
+func onlineStatus(raw string) string {
+	switch strings.ToLower(raw) {
+	case "run", "running", "online", "normal", "nor", "up":
+		return "online"
+	case "idle", "fault", "offline", "down":
+		return "offline"
+	default:
+		return raw
+	}
 }

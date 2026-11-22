@@ -8,7 +8,8 @@ import (
 	"slices"
 	"time"
 
-	vfabric "github.com/gatework/go-vxlan/fabric"
+	sdk "github.com/gatework/fabric"
+	fabricdevice "github.com/gatework/fabric/device"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
@@ -114,14 +115,15 @@ func (s *Service) Nodes(ctx context.Context, fabricID int64) ([]Node, error) {
 		if n.Counts == nil {
 			n.Counts = map[string]int{}
 		}
-		for _, dim := range vfabric.Dimensions() {
+		for _, dim := range fabricdevice.Dimensions() {
 			o, ok := m.obs[d.ID][string(dim)]
 			if !ok {
-				n.Coverage[string(dim)] = "missing"
+				n.Coverage[dimensionName(dim)] = "missing"
 				continue
 			}
-			n.Coverage[string(dim)] = string(effectiveStatus(o, m.fabric, now))
-			if n.ObservedAt == nil || o.ObservedAt.After(*n.ObservedAt) {
+			status := effectiveStatus(o, m.fabric, now)
+			n.Coverage[dimensionName(dim)] = string(status)
+			if status.Usable() && (n.ObservedAt == nil || o.ObservedAt.After(*n.ObservedAt)) {
 				at := o.ObservedAt
 				n.ObservedAt = &at
 			}
@@ -133,7 +135,7 @@ func (s *Service) Nodes(ctx context.Context, fabricID int64) ([]Node, error) {
 
 // Segments builds the VNI/VLAN matrix from configuration evidence.
 func (s *Service) Segments(ctx context.Context, fabricID int64) (Segments, error) {
-	m, err := s.loadModel(ctx, fabricID, string(vfabric.DimConfiguration))
+	m, err := s.loadModel(ctx, fabricID, string(fabricdevice.DimConfig))
 	if err != nil {
 		return Segments{}, err
 	}
@@ -142,19 +144,19 @@ func (s *Service) Segments(ctx context.Context, fabricID int64) (Segments, error
 	leaves := map[int64]bool{}
 	now := s.now()
 	for _, d := range m.devices {
-		if r := roleOf(d); r != vfabric.RoleLeaf && r != vfabric.RoleBorder {
+		if r := roleOf(d); r != sdk.RoleLeaf && r != sdk.RoleBorder {
 			continue
 		}
-		_, cfg, err := configuration(m.obs[d.ID][string(vfabric.DimConfiguration)], m.fabric, now)
+		cfg, err := configuration(m.obs[d.ID][string(fabricdevice.DimConfig)], m.fabric, now)
 		out.Devices = append(out.Devices, SegmentDevice{DeviceID: d.ID, Name: d.Name, Role: roleName(d), Complete: err == nil})
 		if err != nil {
 			continue
 		}
-		if roleOf(d) == vfabric.RoleLeaf {
+		if roleOf(d) == sdk.RoleLeaf {
 			leaves[d.ID] = true
 		}
-		for _, svc := range cfg.Services() {
-			byVNI[svc.VNI] = append(byVNI[svc.VNI], segmentCell(d, svc))
+		for _, svc := range cfg.Segments() {
+			byVNI[int(svc.VNI)] = append(byVNI[int(svc.VNI)], segmentCell(d, svc))
 		}
 	}
 	for _, vni := range slices.Sorted(maps.Keys(byVNI)) {
@@ -166,7 +168,7 @@ func (s *Service) Segments(ctx context.Context, fabricID int64) (Segments, error
 
 // VPCGroups pairs members into vPC domains.
 func (s *Service) VPCGroups(ctx context.Context, fabricID int64) ([]VPCGroup, error) {
-	m, err := s.loadModel(ctx, fabricID, string(vfabric.DimConfiguration), string(vfabric.DimVPC))
+	m, err := s.loadModel(ctx, fabricID, string(fabricdevice.DimConfig), string(fabricdevice.DimVPC))
 	if err != nil {
 		return nil, err
 	}
@@ -178,14 +180,17 @@ func (s *Service) VPCGroups(ctx context.Context, fabricID int64) ([]VPCGroup, er
 	var sides []side
 	for _, d := range m.devices {
 		td := typedDevice(d, m.obs[d.ID], m.fabric, now)
-		if td == nil || td.Configuration == nil || td.Configuration.VPCDomain == nil {
+		if td == nil || !td.Configured() || td.Config.VPC == nil {
 			continue
 		}
-		dom := td.Configuration.VPCDomain
-		vm := VPCMember{DeviceID: d.ID, Name: d.Name, KeepaliveSource: dom.PeerKeepalive["source"], KeepaliveDest: dom.PeerKeepalive["destination"]}
-		if td.VPC != nil {
-			vm.Role, vm.PeerStatus = td.VPC.Role, td.VPC.PeerStatus
-			vm.KeepaliveStatus, vm.ConsistencyStatus = td.VPC.KeepaliveStatus, td.VPC.ConsistencyStatus
+		dom := td.Config.VPC
+		vm := VPCMember{DeviceID: d.ID, Name: d.Name, KeepaliveSource: dom.KeepaliveSource, KeepaliveDest: dom.KeepaliveDest}
+		if state := td.State.VPC; state != nil {
+			vm.Role, vm.PeerStatus, vm.KeepaliveStatus = state.Role, state.PeerStatus, state.KeepaliveStatus
+			vm.ConsistencyStatus = "failed"
+			if state.ConsistencyOK {
+				vm.ConsistencyStatus = "success"
+			}
 		}
 		sides = append(sides, side{member: vm, domain: dom.ID})
 	}
@@ -214,15 +219,23 @@ func (s *Service) VPCGroups(ctx context.Context, fabricID int64) ([]VPCGroup, er
 	return out, nil
 }
 
-func segmentCell(d device.Device, svc vfabric.Service) SegmentCell {
-	c := SegmentCell{DeviceID: d.ID, VLAN: svc.VLAN, Addresses: []string{}, ACLs: map[string]string{}, Missing: svc.Missing}
-	if c.Missing == nil {
-		c.Missing = []string{}
+func segmentCell(d device.Device, svc fabricdevice.Segment) SegmentCell {
+	c := SegmentCell{DeviceID: d.ID, Addresses: []string{}, ACLs: map[string]string{}, Missing: append([]string{}, svc.Gaps()...)}
+	if vlan, ok := svc.VLAN(); ok {
+		v := int(vlan)
+		c.VLAN = &v
 	}
-	if svc.SVI != nil {
-		c.VRF, c.Anycast = svc.SVI.VRF, vfabric.True(svc.SVI.Anycast)
-		c.Addresses = append(c.Addresses, svc.SVI.Addresses...)
-		maps.Copy(c.ACLs, svc.SVI.ACLBindings)
+	if svi := svc.SVI; svi != nil {
+		c.VRF, c.Anycast = svi.VRF, svi.Anycast
+		for _, addr := range svi.Addresses {
+			c.Addresses = append(c.Addresses, addr.String())
+		}
+		if svi.ACLIn != "" {
+			c.ACLs["in"] = svi.ACLIn
+		}
+		if svi.ACLOut != "" {
+			c.ACLs["out"] = svi.ACLOut
+		}
 	}
 	return c
 }

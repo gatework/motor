@@ -11,8 +11,7 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	"github.com/gatework/go-vxlan/parser"
-	"github.com/gatework/go-vxlan/vendors"
+	"github.com/gatework/fabric/vendors/nxos"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
@@ -20,9 +19,8 @@ import (
 	"github.com/gatework/motor/internal/platform/page"
 )
 
-// platformNXOS is both the net-connector profile and the go-vxlan parser
-// platform of Cisco NX-OS, the only platform fabrics support.
-const platformNXOS = "cisco_nxos"
+// platformNXOS is the connector profile supported by the Fabric SDK.
+const platformNXOS = nxos.Platform
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
@@ -80,7 +78,6 @@ type Service struct {
 	cancel    Canceller
 	inventory Inventory
 	resolver  Resolver
-	profiles  *parser.Registry
 	cfg       Config
 	now       func() time.Time
 }
@@ -89,7 +86,7 @@ type Service struct {
 func NewService(db *gorm.DB, tasks Enqueuer, cancel Canceller, inventory Inventory, resolver Resolver, cfg Config) *Service {
 	return &Service{
 		db: db, tasks: tasks, cancel: cancel, inventory: inventory, resolver: resolver,
-		profiles: vendors.NewBuiltinRegistry(), cfg: cfg.withDefaults(), now: time.Now,
+		cfg: cfg.withDefaults(), now: time.Now,
 	}
 }
 

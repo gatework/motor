@@ -4,15 +4,15 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
 
-	fm "github.com/gatework/firemon"
-	"github.com/gatework/firemon/operations"
-	"github.com/gatework/firemon/snapshot"
+	"github.com/gatework/firemon/intake"
+	"github.com/gatework/firemon/query"
 
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -54,8 +54,17 @@ type NormalizedRow struct {
 // NormalizeInput is pasted text (tab- or comma-separated columns: source,
 // destination, service, notes) or rows.
 type NormalizeInput struct {
-	Text string `json:"text"`
-	Rows []Row  `json:"rows"`
+	Columns *Columns `json:"columns"`
+	Text    string   `json:"text"`
+	Rows    []Row    `json:"rows"`
+}
+
+// Columns selects the zero-based positions in a pasted spreadsheet.
+type Columns struct {
+	Source      int  `json:"source"`
+	Destination int  `json:"destination"`
+	Service     int  `json:"service"`
+	Notes       *int `json:"notes"`
 }
 
 // RequestInput creates or edits a saved access request. A zero domain is
@@ -73,7 +82,7 @@ func (s *Service) Normalize(ctx context.Context, in NormalizeInput) ([]Normalize
 	rows := in.Rows
 	if strings.TrimSpace(in.Text) != "" {
 		var err error
-		if rows, err = splitRows(in.Text); err != nil {
+		if rows, err = splitRows(in.Text, in.Columns); err != nil {
 			return nil, err
 		}
 	}
@@ -196,7 +205,24 @@ func (s *Service) checkRows(rows []Row) ([]Row, error) {
 // splitRows reads pasted text. Tab-separated text (from a spreadsheet) is
 // split on tabs; other text is read as CSV, so a cell holding several
 // addresses separated by commas must be quoted. A header row is skipped.
-func splitRows(text string) ([]Row, error) {
+func splitRows(text string, columns *Columns) ([]Row, error) {
+	notes := 3
+	layout := Columns{Source: 0, Destination: 1, Service: 2, Notes: &notes}
+	if columns != nil {
+		layout = *columns
+		selected := []int{layout.Source, layout.Destination, layout.Service}
+		if layout.Notes != nil {
+			selected = append(selected, *layout.Notes)
+		}
+		seen := make(map[int]bool, len(selected))
+		for _, n := range selected {
+			if n < 0 || n > 255 || seen[n] {
+				return nil, ErrRows.WithMessage("列号须在 0 至 255 之间且不能重复")
+			}
+			seen[n] = true
+		}
+	}
+
 	var records [][]string
 	if strings.Contains(text, "\t") {
 		for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
@@ -220,10 +246,14 @@ func splitRows(text string) ([]Row, error) {
 			}
 			return ""
 		}
-		if i == 0 && isHeader(cell(0)) {
+		if i == 0 && isHeader(cell(layout.Source)) {
 			continue
 		}
-		rows = append(rows, Row{Source: cell(0), Destination: cell(1), Service: cell(2), Notes: cell(3)})
+		row := Row{Source: cell(layout.Source), Destination: cell(layout.Destination), Service: cell(layout.Service)}
+		if layout.Notes != nil {
+			row.Notes = cell(*layout.Notes)
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -236,67 +266,51 @@ func isHeader(s string) bool {
 	return false
 }
 
-// normalizeRows runs firemon's input grammar over rows by querying an
-// empty inventory, which parses every row without locating it anywhere.
+// normalizeRows parses the same exact request used by Locate.
 func normalizeRows(ctx context.Context, rows []Row) ([]NormalizedRow, error) {
-	searcher, err := operations.NewSearcher(operations.SearcherOptions{Store: emptyInventory{}})
-	if err != nil {
-		return nil, fmt.Errorf("firewall: searcher: %w", err)
-	}
 	out := make([]NormalizedRow, 0, len(rows))
-	for start := 0; start < len(rows); start += maxBatchRows {
-		chunk := rows[start:min(start+maxBatchRows, len(rows))]
-		report, err := searcher.Query(ctx, operations.BatchRequest{Requests: accessRequests(chunk)})
-		if err != nil {
-			return nil, fmt.Errorf("firewall: normalize: %w", err)
+	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		for i, in := range report.Inputs {
-			out = append(out, normalizedRow(chunk[i], in))
-		}
+		n, _ := parseRequest(r)
+		out = append(out, n)
 	}
 	return out, nil
 }
-
-func accessRequests(rows []Row) []operations.AccessRequest {
-	out := make([]operations.AccessRequest, len(rows))
-	for i, r := range rows {
-		out[i] = operations.AccessRequest{ID: r.Key, Src: r.Source, Dst: r.Destination, Service: r.Service}
-	}
-	return out
-}
-
-func normalizedRow(r Row, in operations.RequestOutcome) NormalizedRow {
+func parseRequest(r Row) (NormalizedRow, query.Request) {
 	out := NormalizedRow{Row: r, Status: "ok", Sources: []string{}, Destinations: []string{}, Services: []string{}}
-	switch {
-	case in.Error != nil:
-		out.Status, out.Error = "invalid", &RowError{Field: in.Error.Field, Reason: in.Error.Reason}
-	case in.Normalized != nil:
-		n := in.Normalized
-		out.Sources, out.Destinations = formatRanges(n.Sources), formatRanges(n.Destinations)
-		for _, t := range n.Services {
-			out.Services = append(out.Services, formatTerm(t))
-		}
-		if len(out.Services) == 0 {
-			out.Services = []string{"any"}
-		}
-	default:
-		out.Status, out.Error = "invalid", &RowError{Field: "input", Reason: "empty request"}
+	svc := strings.TrimSpace(r.Service)
+	if svc == "" {
+		svc = "any"
 	}
-	return out
-}
-
-// emptyInventory is a firemon inventory with no firewalls.
-type emptyInventory struct{}
-
-func (emptyInventory) Manifest(context.Context) (snapshot.Manifest, error) {
-	return snapshot.Manifest{
-		Version: 1, Devices: map[string]snapshot.Head{}, Reservations: map[string]snapshot.Reservation{},
-		Publications: map[string]snapshot.Publication{}, Acknowledged: map[string]uint64{},
-	}, nil
-}
-
-func (emptyInventory) Load(context.Context, string) (*fm.Firewall, error) {
-	return nil, snapshot.ErrNotFound
+	parsed, err := intake.Parse(r.Source, r.Destination, svc, intake.Options{})
+	for _, n := range parsed.Notes {
+		if n.Skipped() && n.Code != intake.CodeDuplicate || n.Code == intake.CodeUnknownApplication {
+			field := map[intake.Field]string{intake.FieldSource: "src", intake.FieldDestination: "dst", intake.FieldService: "service"}[n.Field]
+			out.Status = "invalid"
+			out.Error = &RowError{Field: field, Reason: n.Code.String()}
+			return out, query.Request{}
+		}
+	}
+	if err != nil {
+		field := "input"
+		switch {
+		case errors.Is(err, intake.ErrNoSource):
+			field = "src"
+		case errors.Is(err, intake.ErrNoDestination):
+			field = "dst"
+		case errors.Is(err, intake.ErrNoService):
+			field = "service"
+		}
+		out.Status = "invalid"
+		out.Error = &RowError{Field: field, Reason: "invalid_request"}
+		return out, query.Request{}
+	}
+	out.Sources = formatRanges(parsed.Src.Ranges())
+	out.Destinations = append(formatRanges(parsed.Dst.Ranges()), parsed.DstDomains...)
+	out.Services = strings.Split(parsed.Service.String(), ",")
+	return out, query.Request{Src: parsed.Src, Dst: parsed.Dst, Service: parsed.Service, DstDomains: parsed.DstDomains, Applications: parsed.Applications}
 }
 
 func decodeRows(raw json.RawMessage) ([]Row, error) {

@@ -10,8 +10,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/gatework/net-connector/connector"
-	"github.com/gatework/net-connector/platform"
+	"github.com/gatework/net-connector/transport/ssh"
 
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/apperr"
@@ -53,7 +52,7 @@ type Credentials struct {
 type Config struct {
 	Default        Credentials
 	Profiles       map[string]Credentials // per-profile overrides, field by field
-	HostKeyPolicy  connector.HostKeyPolicy
+	HostKeyPolicy  ssh.Policy
 	KnownHosts     string
 	LoginTimeout   time.Duration
 	CommandTimeout time.Duration
@@ -63,7 +62,7 @@ type Config struct {
 type ConnectionSetting struct {
 	DeviceID  int64 `gorm:"primaryKey"`
 	Profile   string
-	Protocol  connector.Protocol
+	Protocol  string
 	Port      int
 	Version   int64
 	UpdatedBy *int64
@@ -75,34 +74,34 @@ func (ConnectionSetting) TableName() string { return "device_connections" }
 
 // Connection is the effective way to reach a device and whether it is ready.
 type Connection struct {
-	DeviceID        int64              `json:"deviceId"`
-	Profile         string             `json:"profile"`
-	ProfileSource   string             `json:"profileSource"` // manual, inferred or ""
-	InferredProfile string             `json:"inferredProfile"`
-	Protocol        connector.Protocol `json:"protocol"`
-	Port            int                `json:"port"`
-	Version         int64              `json:"version"`
-	ReadReady       bool               `json:"readReady"`
-	WriteReady      bool               `json:"writeReady"`
-	Reason          string             `json:"reason"`
+	DeviceID        int64  `json:"deviceId"`
+	Profile         string `json:"profile"`
+	ProfileSource   string `json:"profileSource"` // manual, inferred or ""
+	InferredProfile string `json:"inferredProfile"`
+	Protocol        string `json:"protocol"`
+	Port            int    `json:"port"`
+	Version         int64  `json:"version"`
+	ReadReady       bool   `json:"readReady"`
+	WriteReady      bool   `json:"writeReady"`
+	Reason          string `json:"reason"`
 }
 
 // ConnectionInput changes a device's connection override. An empty profile
 // returns to inference.
 type ConnectionInput struct {
-	Version  int64              `json:"version"`
-	Profile  string             `json:"profile" binding:"max=32"`
-	Protocol connector.Protocol `json:"protocol" binding:"required,oneof=ssh telnet"`
-	Port     int                `json:"port" binding:"min=0,max=65535"`
+	Version  int64  `json:"version"`
+	Profile  string `json:"profile" binding:"max=32"`
+	Protocol string `json:"protocol" binding:"required,oneof=ssh telnet"`
+	Port     int    `json:"port" binding:"min=0,max=65535"`
 }
 
 // Target is a resolved, ready device: everything needed to open a session.
 // It holds credentials and must never be logged or stored.
 type Target struct {
-	Device   device.Device
-	Profile  string
-	Platform platform.Platform
-	Config   connector.ConnectionConfig
+	Device  device.Device
+	Profile string
+
+	Config ConnectionConfig
 }
 
 // DeviceReader loads inventory devices.
@@ -121,7 +120,7 @@ type Connections struct {
 // NewConnections returns the connection service.
 func NewConnections(db *gorm.DB, devices DeviceReader, cfg Config) *Connections {
 	if cfg.HostKeyPolicy == "" {
-		cfg.HostKeyPolicy = connector.HostKeyStrict
+		cfg.HostKeyPolicy = ssh.Strict
 	}
 	return &Connections{db: db, devices: devices, profiles: NewProfiles(), cfg: cfg}
 }
@@ -193,32 +192,16 @@ func (s *Connections) Resolve(ctx context.Context, deviceID int64, mode Mode) (T
 	if !ready {
 		return Target{}, ErrNotReady.WithMessage("设备尚不具备连接条件: " + c.Reason)
 	}
-	p, err := s.profiles.Lookup(c.Profile)
-	if err != nil {
-		return Target{}, fmt.Errorf("%w: %w", ErrUnknownProfile, err)
-	}
 	cred := s.credentials(c.Profile)
 	return Target{
-		Device: d, Profile: c.Profile, Platform: p,
-		Config: connector.ConnectionConfig{
-			Host: d.IP, Port: c.Port, Protocol: c.Protocol,
-			Username: cred.Username, Password: cred.Password, EnablePassword: cred.EnablePassword,
+		Device: d, Profile: c.Profile,
+		Config: ConnectionConfig{
+			Port: c.Port, Protocol: c.Protocol,
+			Credentials:   cred,
 			HostKeyPolicy: s.cfg.HostKeyPolicy, KnownHosts: s.cfg.KnownHosts,
 			LoginTimeout: s.cfg.LoginTimeout, CommandTimeout: s.cfg.CommandTimeout,
 		},
 	}, nil
-}
-
-// Open connects a session to target. The caller closes it.
-func Open(ctx context.Context, t Target) (*connector.Device, error) {
-	d, err := connector.New(t.Platform, t.Config)
-	if err != nil {
-		return nil, fmt.Errorf("access: new session %s: %w", t.Device.IP, err)
-	}
-	if err := d.Connect(ctx); err != nil {
-		return nil, fmt.Errorf("access: connect %s: %w", t.Device.IP, err)
-	}
-	return d, nil
 }
 
 func (s *Connections) setting(ctx context.Context, deviceID int64) (*ConnectionSetting, error) {
@@ -237,7 +220,7 @@ func (s *Connections) effective(d device.Device, setting *ConnectionSetting) Con
 	c := Connection{
 		DeviceID:        d.ID,
 		InferredProfile: s.profiles.Infer(d.Vendor, d.OS, d.Model, d.Type),
-		Protocol:        connector.ProtocolSSH,
+		Protocol:        "ssh",
 	}
 	if setting != nil {
 		c.Protocol, c.Port, c.Version = setting.Protocol, setting.Port, setting.Version

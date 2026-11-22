@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -65,14 +66,19 @@ type SyncView struct {
 // Syncer requests and runs inventory synchronisation.
 type Syncer struct {
 	db         *gorm.DB
-	tasks      *asynq.Client
+	tasks      Enqueuer
 	source     Discoverer
 	classifier Classifier
 	log        *slog.Logger
 }
 
+// Enqueuer dispatches durable inventory requests to the worker queue.
+type Enqueuer interface {
+	EnqueueContext(ctx context.Context, job *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
 // NewSyncer returns the syncer.
-func NewSyncer(db *gorm.DB, tasks *asynq.Client, source Discoverer, log *slog.Logger) *Syncer {
+func NewSyncer(db *gorm.DB, tasks Enqueuer, source Discoverer, log *slog.Logger) *Syncer {
 	return &Syncer{db: db, tasks: tasks, source: source, classifier: NewClassifier(), log: log}
 }
 
@@ -91,32 +97,43 @@ func (s *Syncer) Request(ctx context.Context, actor int64) (SyncView, error) {
 		return SyncView{}, ErrSyncNotConfigured
 	}
 	now := time.Now()
-	res := s.db.WithContext(ctx).Model(&SyncState{}).
+	var st SyncState
+	res := s.db.WithContext(ctx).Model(&st).Clauses(clause.Returning{}).
 		Where("id = 1 AND status NOT IN ?", []SyncStatus{SyncQueued, SyncRunning}).
-		Updates(map[string]any{"status": SyncQueued, "requested_by": actor, "requested_at": now, "message": ""})
+		Updates(map[string]any{
+			"status": SyncQueued, "run_id": gorm.Expr("run_id + 1"),
+			"requested_by": actor, "requested_at": now, "started_at": nil, "finished_at": nil,
+			"imported": 0, "updated": 0, "total": 0, "message": "",
+		})
 	if res.Error != nil {
 		return SyncView{}, fmt.Errorf("device: queue sync: %w", res.Error)
 	}
 	if res.RowsAffected == 0 {
 		return SyncView{}, ErrSyncRunning
 	}
-	_, err := s.tasks.EnqueueContext(ctx, asynq.NewTask(TypeSync, nil),
-		asynq.Queue(task.QueueDefault), asynq.Timeout(syncTimeout), asynq.MaxRetry(0),
-		asynq.Unique(syncTimeout))
-	if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
-		s.finish(ctx, SyncFailed, "enqueue_failed", nil)
-		return SyncView{}, fmt.Errorf("device: enqueue sync: %w", err)
+	if err := s.dispatch(ctx, st.RunID); err != nil {
+		s.log.WarnContext(ctx, "device sync awaiting dispatch", slog.Int64("run_id", st.RunID), slog.Any("error", err))
 	}
-	return s.Status(ctx)
+	return SyncView{SyncState: st, Configured: true}, nil
+}
+
+const typeSyncRecover = "device:recover"
+
+// Schedule returns the periodic check for queued requests and expired workers.
+func (s *Syncer) Schedule() *asynq.PeriodicTaskConfig {
+	return &asynq.PeriodicTaskConfig{
+		Cronspec: "@every 1m", Task: asynq.NewTask(typeSyncRecover, nil),
+		Opts: []asynq.Option{asynq.Queue(task.QueueLow), asynq.Unique(50 * time.Second)},
+	}
 }
 
 // Register mounts the sync task handler.
 func (s *Syncer) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(TypeSync, s.handle)
+	mux.HandleFunc(typeSyncRecover, func(ctx context.Context, _ *asynq.Task) error { return s.Recover(ctx) })
 }
 
-// Recover fails a sync left running by a worker that died. The worker
-// calls it on start, before it processes tasks.
+// Recover settles expired workers and dispatches accepted requests lacking a live worker.
 func (s *Syncer) Recover(ctx context.Context) error {
 	err := s.db.WithContext(ctx).Model(&SyncState{}).
 		Where("id = 1 AND status = ? AND started_at < ?", SyncRunning, time.Now().Add(-syncTimeout)).
@@ -124,11 +141,45 @@ func (s *Syncer) Recover(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("device: recover sync: %w", err)
 	}
+	var queued []int64
+	if err := s.db.WithContext(ctx).Model(&SyncState{}).Where("id = 1 AND status = ?", SyncQueued).Pluck("run_id", &queued).Error; err != nil {
+		return fmt.Errorf("device: pending sync: %w", err)
+	}
+	if len(queued) == 0 {
+		return nil
+	}
+	return s.dispatch(ctx, queued[0])
+}
+
+type syncPayload struct {
+	RunID int64 `json:"runId"`
+}
+
+func (s *Syncer) dispatch(ctx context.Context, id int64) error {
+	b, err := json.Marshal(syncPayload{RunID: id})
+	if err != nil {
+		return fmt.Errorf("device: encode sync: %w", err)
+	}
+	// Bound duplicate wakeups per minute. A task archived after a transient
+	// database outage must not prevent later dispatch of the same request.
+	taskID := fmt.Sprintf("device-sync-%d-%d", id, time.Now().Unix()/60)
+	_, err = s.tasks.EnqueueContext(ctx, asynq.NewTask(TypeSync, b), asynq.Queue(task.QueueDefault), asynq.Timeout(syncTimeout), asynq.MaxRetry(0), asynq.TaskID(taskID))
+	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return fmt.Errorf("device: dispatch sync: %w", err)
+	}
 	return nil
 }
 
-func (s *Syncer) handle(ctx context.Context, _ *asynq.Task) error {
-	res := s.db.WithContext(ctx).Model(&SyncState{}).Where("id = 1 AND status = ?", SyncQueued).
+func (s *Syncer) handle(ctx context.Context, t *asynq.Task) error {
+	var p syncPayload
+	if err := json.Unmarshal(t.Payload(), &p); err != nil || p.RunID < 1 {
+		return fmt.Errorf("device: invalid sync payload: %w", asynq.SkipRetry)
+	}
+	return s.perform(ctx, p.RunID)
+}
+
+func (s *Syncer) perform(ctx context.Context, id int64) error {
+	res := s.db.WithContext(ctx).Model(&SyncState{}).Where("id = 1 AND run_id = ? AND status = ?", id, SyncQueued).
 		Updates(map[string]any{"status": SyncRunning, "started_at": time.Now(), "finished_at": nil, "message": ""})
 	if res.Error != nil {
 		return fmt.Errorf("device: claim sync: %w", res.Error)
@@ -136,7 +187,7 @@ func (s *Syncer) handle(ctx context.Context, _ *asynq.Task) error {
 	if res.RowsAffected == 0 {
 		return nil // nothing queued: a duplicate delivery
 	}
-	counts, err := s.run(ctx)
+	err := s.run(ctx, id)
 	if err != nil {
 		reason := "internal_error"
 		if ae, ok := apperr.As(err); ok {
@@ -144,24 +195,32 @@ func (s *Syncer) handle(ctx context.Context, _ *asynq.Task) error {
 		} else if ctx.Err() != nil {
 			reason = "timeout"
 		}
-		s.finish(ctx, SyncFailed, reason, nil)
-		return err
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return errors.Join(err, finishSync(s.db.WithContext(finishCtx), id, SyncFailed, reason, nil))
 	}
-	s.finish(ctx, SyncSucceeded, "", &counts)
 	return nil
 }
 
 type syncCounts struct{ imported, updated, total int }
 
-func (s *Syncer) run(ctx context.Context) (syncCounts, error) {
+func (s *Syncer) run(ctx context.Context, id int64) error {
 	facts, err := s.source.Fetch(ctx)
 	if err != nil {
-		return syncCounts{}, err
+		return err
 	}
 	var counts syncCounts
 	counts.total = len(facts)
 	syncedAt := time.Now()
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var st SyncState
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = 1 AND run_id = ? AND status = ?", id, SyncRunning).Take(&st).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("device: lock sync run: %w", err)
+		}
 		groups, err := loadGroups(tx)
 		if err != nil {
 			return err
@@ -175,9 +234,8 @@ func (s *Syncer) run(ctx context.Context) (syncCounts, error) {
 			counts.imported += imported
 			counts.updated += len(batch) - imported
 		}
-		return nil
+		return finishSync(tx, id, SyncSucceeded, "", &counts)
 	})
-	return counts, err
 }
 
 // upsert writes one batch and reports how many devices were new. Fields an
@@ -189,7 +247,7 @@ func (s *Syncer) upsert(tx *gorm.DB, batch []Facts, groups []Group, at time.Time
 	}
 	var existing []Device
 	if err := tx.Select("id, ip, name, group_id, group_source, role, type, classification_source").
-		Where("ip IN ?", ips).Find(&existing).Error; err != nil {
+		Where("ip IN ?", ips).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&existing).Error; err != nil {
 		return 0, fmt.Errorf("device: load batch: %w", err)
 	}
 	byIP := make(map[string]Device, len(existing))
@@ -233,20 +291,18 @@ func (s *Syncer) upsert(tx *gorm.DB, batch []Facts, groups []Group, at time.Time
 	return len(batch) - len(existing), nil
 }
 
-// finish records the outcome. It must persist even when the task context
-// has ended, otherwise the UI would show a sync running forever.
-func (s *Syncer) finish(ctx context.Context, status SyncStatus, message string, counts *syncCounts) {
+func finishSync(db *gorm.DB, id int64, status SyncStatus, message string, counts *syncCounts) error {
 	now := time.Now()
 	update := map[string]any{"status": status, "finished_at": now, "message": message}
 	if counts != nil {
 		update["imported"], update["updated"], update["total"] = counts.imported, counts.updated, counts.total
 		update["last_success_at"] = now
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := s.db.WithContext(ctx).Model(&SyncState{}).Where("id = 1").Updates(update).Error; err != nil {
-		s.log.ErrorContext(ctx, "device sync outcome not recorded", slog.Any("error", err))
+	// An expired worker no longer owns the row; its failure is obsolete.
+	if err := db.Model(&SyncState{}).Where("id = 1 AND run_id = ? AND status = ?", id, SyncRunning).Updates(update).Error; err != nil {
+		return fmt.Errorf("device: finish sync: %w", err)
 	}
+	return nil
 }
 
 // identity is the name markers and classification match against.

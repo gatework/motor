@@ -10,9 +10,6 @@ import (
 
 	"github.com/hibiken/asynq"
 
-	"github.com/gatework/firemon/snapshot"
-	"github.com/gatework/net-connector/connector"
-
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/task"
@@ -69,18 +66,10 @@ func ConnectorDialer() Dialer {
 }
 
 // deviceSession adapts a net-connector device to Session.
-type deviceSession struct{ d *connector.Device }
+type deviceSession struct{ d *access.Session }
 
 func (s deviceSession) RunningConfig(ctx context.Context) (string, error) {
-	res, err := s.d.RunningConfig(ctx)
-	if err != nil {
-		return "", fmt.Errorf("firewall: running config: %w", err)
-	}
-	text, ok := res.Config()
-	if !ok {
-		return "", errors.New("firewall: device returned no configuration")
-	}
-	return text, nil
+	return s.d.Config(ctx)
 }
 
 func (s deviceSession) Close() error { return s.d.Close() }
@@ -88,7 +77,7 @@ func (s deviceSession) Close() error { return s.d.Close() }
 // Runner executes firewall tasks in the worker.
 type Runner struct {
 	svc      *Service
-	store    *snapshot.Store
+	store    *snapshotArchive
 	resolver Resolver
 	leases   Leaser
 	dial     Dialer
@@ -100,7 +89,7 @@ func NewRunner(svc *Service, resolver Resolver, leases Leaser, dial Dialer, log 
 	if svc.cfg.SnapshotDir == "" {
 		return nil, errors.New("firewall: snapshot directory is not configured")
 	}
-	store, err := snapshot.Open(svc.cfg.SnapshotDir)
+	store, err := openArchive(svc.cfg.SnapshotDir, svc.cfg.MaxConfigBytes)
 	if err != nil {
 		return nil, fmt.Errorf("firewall: open snapshot directory: %w", err)
 	}
@@ -113,6 +102,7 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(TypeCollect, r.collectTask)
 	mux.HandleFunc(TypeAnalyze, r.analyzeTask)
 	mux.HandleFunc(TypeDesign, r.designTask)
+	mux.HandleFunc(typeLifecycle, r.lifecycleTask)
 	mux.HandleFunc(TypeRecover, r.recover)
 }
 
@@ -195,7 +185,7 @@ func errorCode(err error) string {
 func (r *Runner) recover(ctx context.Context, _ *asynq.Task) error {
 	now := r.svc.now()
 	jobDeadline := now.Add(-(r.svc.cfg.AnalysisTimeout + staleAfter))
-	for _, model := range []any{&Import{}, &Analysis{}, &Draft{}} {
+	for _, model := range []any{&Import{}, &Analysis{}, &Draft{}, &LifecycleJob{}} {
 		err := r.svc.db.WithContext(ctx).Model(model).
 			Where("status IN ? AND started_at < ?", []JobStatus{JobRunning, JobCancelling}, jobDeadline).
 			Updates(map[string]any{"status": JobFailed, "error_code": "worker_lost", "finished_at": now}).Error
@@ -239,6 +229,13 @@ func (r *Runner) requeue(ctx context.Context, before time.Time) error {
 	}
 	for _, id := range ids {
 		specs = append(specs, analysisTask(id))
+	}
+	ids = nil
+	if err := db.Model(&LifecycleJob{}).Where("status = ? AND created_at < ?", JobQueued, before).Pluck("id", &ids).Error; err != nil {
+		return fmt.Errorf("firewall: queued lifecycle jobs: %w", err)
+	}
+	for _, id := range ids {
+		specs = append(specs, lifecycleTask(id))
 	}
 	var drafts []Draft
 	if err := db.Select("id, version").Where("status = ? AND updated_at < ?", JobQueued, before).Find(&drafts).Error; err != nil {

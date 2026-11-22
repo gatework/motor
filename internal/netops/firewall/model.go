@@ -44,20 +44,23 @@ func (Domain) TableName() string { return "firewall_domains" }
 // Instance is one policy context of an inventory firewall: the device, or
 // one of its VDOMs or virtual systems.
 type Instance struct {
-	ID                int64          `json:"id"`
-	DeviceID          int64          `json:"deviceId"`
-	DomainID          int64          `json:"domainId"`
-	Name              string         `json:"name"`
-	Vendor            string         `json:"vendor"`
-	Context           string         `json:"context"`
-	ProtectedZones    pq.StringArray `json:"protectedZones" gorm:"type:text[]"`
-	ProtectedNetworks pq.StringArray `json:"protectedNetworks" gorm:"type:text[]"`
-	CurrentSnapshotID *int64         `json:"currentSnapshotId"`
-	Version           int64          `json:"version"`
-	CreatedBy         *int64         `json:"-"`
-	UpdatedBy         *int64         `json:"-"`
-	CreatedAt         time.Time      `json:"createdAt"`
-	UpdatedAt         time.Time      `json:"updatedAt"`
+	ID                int64           `json:"id"`
+	DeviceID          *int64          `json:"deviceId"`
+	DomainID          int64           `json:"domainId"`
+	Name              string          `json:"name"`
+	Vendor            string          `json:"vendor"`
+	Cluster           string          `json:"cluster"`
+	ClusterRole       string          `json:"clusterRole"`
+	Context           string          `json:"context"`
+	ProtectedZones    pq.StringArray  `json:"protectedZones" gorm:"type:text[]"`
+	ProtectedNetworks pq.StringArray  `json:"protectedNetworks" gorm:"type:text[]"`
+	ZoneBindings      json.RawMessage `json:"-" gorm:"default:'{}'"`
+	CurrentSnapshotID *int64          `json:"currentSnapshotId"`
+	Version           int64           `json:"version"`
+	CreatedBy         *int64          `json:"-"`
+	UpdatedBy         *int64          `json:"-"`
+	CreatedAt         time.Time       `json:"createdAt"`
+	UpdatedAt         time.Time       `json:"updatedAt"`
 }
 
 // TableName implements gorm's tabler.
@@ -87,6 +90,7 @@ type Snapshot struct {
 	SourceDigest    string          `json:"sourceDigest"`
 	SourceBytes     int             `json:"sourceBytes"`
 	Complete        bool            `json:"complete"`
+	Current         bool            `json:"current" gorm:"-"`
 	DiagnosticCount int             `json:"diagnosticCount"`
 	Diagnostics     json.RawMessage `json:"diagnostics,omitempty"`
 	ObjectCounts    json.RawMessage `json:"objectCounts"`
@@ -155,6 +159,6 @@ func (Import) TableName() string { return "firewall_imports" }
 func Models() []any {
 	return []any{
 		&Domain{}, &Instance{}, &Snapshot{}, &Object{}, &ObjectRef{}, &Import{},
-		&Collection{}, &CollectionTarget{}, &Request{}, &Analysis{}, &Draft{},
+		&Collection{}, &CollectionTarget{}, &Request{}, &Analysis{}, &Draft{}, &LifecycleJob{},
 	}
 }

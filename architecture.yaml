@@ -4,6 +4,7 @@ declared:
   - ./internal/app
   - ./internal/cli
   - ./internal/config
+  - ./internal/netops
   - ./internal/netops/access
   - ./internal/netops/circuit
   - ./internal/netops/deploy
@@ -33,11 +34,11 @@ declared:
 rules:
   - name: the entrypoint only wires the command line
     packages: [./cmd/...]
-    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
+    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/netops/...]
 
   - name: infrastructure never depends on business domains or wiring
     packages: [./internal/platform/...]
-    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
+    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/netops/...]
 
   - name: configuration is a leaf
     packages: [./internal/config]

@@ -3,122 +3,112 @@ package firewall
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/firemon/flow"
-	"github.com/gatework/firemon/snapshot"
+	finv "github.com/gatework/firemon/inventory"
+	"github.com/gatework/firemon/vendors/paloalto"
 )
 
-// inventory is firemon's view of one domain: PostgreSQL decides which
-// snapshot is current for each instance, the snapshot directory holds the
-// immutable graphs.
 type inventory struct {
-	store    *snapshot.Store
-	manifest snapshot.Manifest
-	// per instance
-	names  map[int64]string
-	basis  map[int64]int64 // instance ID → snapshot ID
-	scopes map[int64]scope
-	zones  map[int64]map[string][]flow.AddressRange
+	native     *finv.Inventory
+	names      map[int64]string
+	revisions  map[int64]string
+	basis      map[int64]int64
+	versions   map[int64]int64
+	scopes     map[int64]scope
+	incomplete []int64
 }
 
-// Manifest implements firemon's inventory.ManifestReader.
-func (i *inventory) Manifest(context.Context) (snapshot.Manifest, error) {
-	return i.manifest, nil
-}
-
-// Load implements firemon's inventory.RevisionLoader.
-func (i *inventory) Load(ctx context.Context, revision string) (*fm.Firewall, error) {
-	return i.store.Load(ctx, revision)
-}
-
-// inventory pins the current snapshot of every instance in a domain.
 func (r *Runner) inventory(ctx context.Context, domainID int64) (*inventory, error) {
 	var insts []Instance
-	if err := r.svc.db.WithContext(ctx).Where("domain_id = ? AND current_snapshot_id IS NOT NULL", domainID).
-		Order("id").Find(&insts).Error; err != nil {
-		return nil, fmt.Errorf("firewall: domain instances: %w", err)
+	if err := r.svc.db.WithContext(ctx).Where("domain_id = ?", domainID).Order("id").Find(&insts).Error; err != nil {
+		return nil, err
 	}
-	ids := make([]int64, 0, len(insts))
-	for _, i := range insts {
-		ids = append(ids, *i.CurrentSnapshotID)
-	}
-	var snaps []Snapshot
-	if len(ids) > 0 {
-		if err := r.svc.db.WithContext(ctx).Omit("diagnostics", "object_counts").Where("id IN ?", ids).Find(&snaps).Error; err != nil {
-			return nil, fmt.Errorf("firewall: domain snapshots: %w", err)
-		}
-	}
-	byID := make(map[int64]Snapshot, len(snaps))
-	for _, s := range snaps {
-		byID[s.ID] = s
-	}
-	inv := &inventory{
-		store: r.store, names: map[int64]string{}, basis: map[int64]int64{}, scopes: map[int64]scope{},
-		zones: map[int64]map[string][]flow.AddressRange{},
-		manifest: snapshot.Manifest{
-			Version: 1, Generation: 1, Devices: map[string]snapshot.Head{}, Reservations: map[string]snapshot.Reservation{},
-			Publications: map[string]snapshot.Publication{}, Acknowledged: map[string]uint64{},
-		},
-	}
-	for _, i := range insts {
-		s, ok := byID[*i.CurrentSnapshotID]
-		if !ok {
+	i := &inventory{names: map[int64]string{}, revisions: map[int64]string{}, basis: map[int64]int64{}, versions: map[int64]int64{}, scopes: map[int64]scope{}}
+	var members []finv.Member
+	opts := finv.Options{Now: r.svc.now}
+	for _, inst := range insts {
+		i.names[inst.ID] = inst.Name
+		i.basis[inst.ID] = 0
+		i.versions[inst.ID] = inst.Version
+		if inst.CurrentSnapshotID == nil {
+			i.incomplete = append(i.incomplete, inst.ID)
 			continue
 		}
-		inv.names[i.ID], inv.basis[i.ID], inv.scopes[i.ID] = i.Name, s.ID, newScope(i, s)
-		inv.zones[i.ID] = zoneRanges(s)
-		inv.manifest.Devices[deviceKey(i.ID)] = snapshot.Head{
-			Revision: s.Revision, SemanticDigest: s.SemanticDigest, SourceDigest: s.SourceDigest,
-			Complete: s.Complete, LocationComplete: true, Generation: 1, Networks: parseRanges(s.Networks),
+		var snap Snapshot
+		if err := r.svc.db.WithContext(ctx).Take(&snap, *inst.CurrentSnapshotID).Error; err != nil {
+			return nil, err
 		}
-	}
-	return inv, nil
-}
-
-// currentBasis returns the instance → snapshot map a new analysis of the
-// domain would use now.
-func (s *Service) currentBasis(ctx context.Context, domainID int64) (map[int64]int64, error) {
-	var insts []Instance
-	if err := s.db.WithContext(ctx).Select("id, current_snapshot_id").
-		Where("domain_id = ? AND current_snapshot_id IS NOT NULL", domainID).Find(&insts).Error; err != nil {
-		return nil, fmt.Errorf("firewall: domain basis: %w", err)
-	}
-	out := make(map[int64]int64, len(insts))
-	for _, i := range insts {
-		out[i.ID] = *i.CurrentSnapshotID
-	}
-	return out, nil
-}
-
-func zoneRanges(s Snapshot) map[string][]flow.AddressRange {
-	out := map[string][]flow.AddressRange{}
-	for z, nets := range zoneNetworks(s) {
-		out[z] = parseRanges(nets)
-	}
-	return out
-}
-
-// reversePath reports whether traffic from src plausibly arrives in zone
-// from: no other zone holds a more specific network containing src. A
-// source no zone contains is not ruled out.
-func reversePath(zones map[string][]flow.AddressRange, from string, src flow.AddressRange) bool {
-	var best *flow.AddressRange
-	for _, rs := range zones {
-		for i := range rs {
-			if contains(rs[i], src) && (best == nil || contains(*best, rs[i])) {
-				best = &rs[i]
+		i.basis[inst.ID] = snap.ID
+		i.revisions[inst.ID] = snap.Revision
+		if !snap.Complete {
+			i.incomplete = append(i.incomplete, inst.ID)
+			continue
+		}
+		fw, err := r.store.Load(ctx, snap.Revision)
+		if err != nil {
+			return nil, err
+		}
+		if fw.Fingerprint() != snap.SemanticDigest {
+			return nil, fmt.Errorf("firewall: snapshot %d fingerprint mismatch", snap.ID)
+		}
+		sc := newScope(inst, snap)
+		i.scopes[inst.ID] = sc
+		key := deviceKey(inst.ID)
+		member := finv.Member{Name: key, Cluster: inst.Cluster, Firewall: fw, Active: inst.ClusterRole == "active"}
+		if fw.Vendor() == fm.VendorPaloAlto {
+			member.Naming = paloalto.Naming()
+		}
+		members = append(members, member)
+		if !sc.all && !sc.networks.IsEmpty() {
+			opts.Protections = append(opts.Protections, finv.Protection{Firewall: key, Networks: sc.networks.Prefixes()})
+		}
+		bindings := storedBindings(inst)
+		derived := zoneNetworks(snap)
+		for zone := range sc.zones {
+			if _, explicit := bindings[zone]; !explicit {
+				bindings[zone] = derived[zone]
 			}
 		}
+		for z, ns := range bindings {
+			if _, known := derived[z]; !known {
+				continue
+			}
+			set, err := addressSet(ns)
+			if err != nil {
+				return nil, err
+			}
+			opts.Zones = append(opts.Zones, finv.ZoneBinding{Firewall: key, Zone: z, Networks: set.Prefixes(), Protected: sc.zones[z]})
+		}
 	}
-	if best == nil {
-		return true
-	}
-	return slices.Contains(zones[from], *best)
+	var err error
+	i.native, err = finv.New(members, opts)
+	return i, err
 }
 
-func contains(outer, inner flow.AddressRange) bool {
-	return outer.First.BitLen() == inner.First.BitLen() &&
-		outer.First.Compare(inner.First) <= 0 && inner.Last.Compare(outer.Last) <= 0
+type inventoryBasis struct {
+	Snapshots map[int64]int64 `json:"snapshots"`
+	Versions  map[int64]int64 `json:"versions"`
+}
+
+func (i *inventory) snapshotBasis() inventoryBasis {
+	return inventoryBasis{Snapshots: i.basis, Versions: i.versions}
+}
+
+// currentBasis returns the snapshots and configuration versions of the domain.
+func (s *Service) currentBasis(ctx context.Context, domainID int64) (inventoryBasis, error) {
+	var insts []Instance
+	if err := s.db.WithContext(ctx).Select("id, current_snapshot_id, version").
+		Where("domain_id = ?", domainID).Find(&insts).Error; err != nil {
+		return inventoryBasis{}, fmt.Errorf("firewall: domain basis: %w", err)
+	}
+	out := inventoryBasis{Snapshots: make(map[int64]int64, len(insts)), Versions: make(map[int64]int64, len(insts))}
+	for _, i := range insts {
+		out.Versions[i.ID] = i.Version
+		out.Snapshots[i.ID] = 0
+		if i.CurrentSnapshotID != nil {
+			out.Snapshots[i.ID] = *i.CurrentSnapshotID
+		}
+	}
+	return out, nil
 }

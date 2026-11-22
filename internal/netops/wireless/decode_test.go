@@ -2,17 +2,17 @@ package wireless
 
 import (
 	"context"
-	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/go-cmp/cmp"
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/failure"
+	"github.com/gatework/wireless/quality"
+	"github.com/gatework/wireless/vendors/h3c"
 
-	gowireless "github.com/gatework/go-wireless"
-	"github.com/gatework/go-wireless/collect"
-	"github.com/gatework/go-wireless/vendors"
-	"github.com/gatework/go-wireless/wlan"
+	"github.com/google/go-cmp/cmp"
 )
 
 // h3cOutputs answers the H3C collection commands from testdata.
@@ -37,46 +37,38 @@ func h3cOutputs(t *testing.T) map[string]string {
 // rejected by the device.
 type fakeSession struct{ outputs map[string]string }
 
-func (s fakeSession) State(context.Context) (bool, error) { return true, nil }
+func (fakeSession) Prompt() string { return "<WLC>" }
+func (fakeSession) Close() error   { return nil }
 
-func (s fakeSession) Execute(_ context.Context, command string) (collect.Receipt, error) {
-	body, ok := s.outputs[command]
-	return collect.NewReceipt(collect.ReceiptOptions{
-		Command: command, Raw: body, Body: body, Attempted: true, Steps: 1, Success: ok,
-		Failure: map[bool]*gowireless.FailureError{false: gowireless.NewFailure("command_failed", "execute")}[ok],
-	}), nil
+func (s fakeSession) Collect(_ context.Context, commands []string) (capture.Capture, error) {
+	out := capture.Capture{Prompt: s.Prompt()}
+	for _, cmd := range commands {
+		body, ok := s.outputs[cmd]
+		result := capture.Output{Command: cmd, Raw: body, Prompt: out.Prompt, RecordedAt: time.Now()}
+		if !ok {
+			result.Failure = failure.CodeRejected
+		}
+		out.Outputs = append(out.Outputs, result)
+	}
+	return out, nil
 }
 
-func snapshotOf(t *testing.T, platform string, outputs map[string]string, dims []string) gowireless.Snapshot {
+func snapshotOf(t *testing.T, outputs map[string]string, dims []string) observed {
 	t.Helper()
-	p, err := vendors.NewBuiltinRegistry().Fetch(platform, "")
+	vendor := h3c.New(h3c.Options{})
+	raw, err := (fakeSession{outputs: outputs}).Collect(t.Context(), vendor.CollectCommands(wirelessDimensions(dims)...))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make([]gowireless.Dimension, 0, len(dims))
-	for _, d := range dims {
-		want = append(want, gowireless.Dimension(d))
-	}
-	snap, err := collect.NewCollector(collect.CollectorOptions{Clock: time.Now}).Collect(t.Context(), collect.Request{
-		Target: gowireless.Record{"host": "192.0.2.1"}, Profile: p, ConnectorPlatform: p.ConnectorPlatform(),
-		Dimensions: want,
-		Open: func(ctx context.Context, run func(collect.Session) error) error {
-			return run(fakeSession{outputs: outputs})
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return snap
+	return decodeCapture(t.Context(), vendor, raw, dims, time.Now())
 }
 
 func TestDecode_H3C(t *testing.T) {
 	t.Parallel()
 	dims := []string{DimAccessPoints, DimRadios, DimBSSes, DimClients}
-	o, err := decode(snapshotOf(t, "h3c", h3cOutputs(t), dims), dims, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	out := h3cOutputs(t)
+	out[h3c.CommandClients] = strings.Replace(out[h3c.CommandClients], "SSID : Office", "SSID : Office\nRSSI : 40", 1)
+	o := snapshotOf(t, out, dims)
 	if got := o.status(); got != CollectionSucceeded {
 		t.Fatalf("status() = %s, results %+v", got, o.results)
 	}
@@ -88,10 +80,10 @@ func TestDecode_H3C(t *testing.T) {
 	if diff := cmp.Diff([]ap{{"AP-LAB", "online", "192.0.2.7"}, {"AP-HALL", "offline", "192.0.2.8"}}, aps); diff != "" {
 		t.Errorf("access points (-want +got):\n%s", diff)
 	}
-	type radio struct{ AP, Band, Admin string }
+	type radio struct{ AP, Band, State string }
 	var radios []radio
 	for _, r := range o.radios(1) {
-		radios = append(radios, radio{r.APName, r.Band, r.AdminStatus})
+		radios = append(radios, radio{r.APName, r.Band, r.Status})
 	}
 	if diff := cmp.Diff([]radio{{"AP-LAB", "6GHz", "Up"}, {"AP-HALL", "5GHz", "Down"}}, radios); diff != "" {
 		t.Errorf("radios (-want +got):\n%s", diff)
@@ -104,9 +96,13 @@ func TestDecode_H3C(t *testing.T) {
 		t.Errorf("bss vlans (-want +got):\n%s", diff)
 	}
 	clients := o.clients(1)
-	if len(clients) != 2 || clients[0].MAC != "02:00:00:00:01:01" || clients[0].SSID != "Office" || clients[1].APName != "AP-GONE" {
+	if len(clients) != 2 || clients[0].MAC != "02:00:00:00:01:01" || clients[0].IP != "198.51.100.10" || clients[0].SSID != "Office" || clients[1].APName != "AP-GONE" {
 		t.Errorf("clients = %+v", clients)
 	}
+	if len(clients) != 2 || clients[0].LinkQuality == nil || clients[0].LinkQuality.Grade != quality.GradeExcellent.String() || clients[1].LinkQuality == nil || clients[1].LinkQuality.Grade != quality.GradeUnknown.String() {
+		t.Fatalf("client quality = %+v", clients)
+	}
+
 }
 
 func TestDecode_Outcomes(t *testing.T) {
@@ -114,31 +110,28 @@ func TestDecode_Outcomes(t *testing.T) {
 	all := h3cOutputs(t)
 	noClients := h3cOutputs(t)
 	delete(noClients, "display wlan client verbose")
+	shortBSS := h3cOutputs(t)
+	shortBSS[h3c.CommandBSS], _, _ = strings.Cut(shortBSS[h3c.CommandBSS], "AP name : AP-HALL")
 	tests := []struct {
-		name        string
-		platform    string
-		outputs     map[string]string
-		dims        []string
-		unsupported []string
-		want        CollectionStatus
-		results     map[string]string
+		name    string
+		outputs map[string]string
+		dims    []string
+		want    CollectionStatus
+		results map[string]string
 	}{
-		{"every dimension complete", "h3c", all, []string{DimAccessPoints, DimClients}, nil, CollectionSucceeded,
+		{"every dimension complete", all, []string{DimAccessPoints, DimClients}, CollectionSucceeded,
 			map[string]string{DimAccessPoints: "complete", DimClients: "complete"}},
-		{"a rejected command is partial", "h3c", noClients, []string{DimAccessPoints, DimClients}, nil, CollectionPartial,
+		{"a rejected command is partial", noClients, []string{DimAccessPoints, DimClients}, CollectionPartial,
 			map[string]string{DimAccessPoints: "complete", DimClients: "failed"}},
-		{"unsupported dimensions do not fail the rest", "h3c", all, []string{DimAccessPoints}, []string{DimRadios}, CollectionSucceeded,
-			map[string]string{DimAccessPoints: "complete", DimRadios: "unsupported"}},
-		{"nothing answered", "h3c", map[string]string{}, []string{DimClients}, nil, CollectionFailed,
+		{"truncated BSS does not confirm replacement", shortBSS, []string{DimBSSes}, CollectionPartial,
+			map[string]string{DimBSSes: "partial"}},
+		{"nothing answered", map[string]string{}, []string{DimClients}, CollectionFailed,
 			map[string]string{DimClients: "failed"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			o, err := decode(snapshotOf(t, tt.platform, tt.outputs, tt.dims), tt.dims, tt.unsupported)
-			if err != nil {
-				t.Fatal(err)
-			}
+			o := snapshotOf(t, tt.outputs, tt.dims)
 			got := map[string]string{}
 			for _, r := range o.results {
 				got[r.Dimension] = r.Status
@@ -151,28 +144,6 @@ func TestDecode_Outcomes(t *testing.T) {
 			}
 			if tt.want == CollectionFailed && o.errorCode() == "" {
 				t.Error("failed collection without error code")
-			}
-		})
-	}
-}
-
-func TestNumber(t *testing.T) {
-	t.Parallel()
-	small, huge := json.Number("42"), json.Number("99999999999999999999999")
-	tests := []struct {
-		name string
-		in   *wlan.Number
-		want *int64
-	}{
-		{"unknown", nil, nil},
-		{"fits", &small, new(int64(42))},
-		{"beyond int64 stays unknown", &huge, nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if diff := cmp.Diff(tt.want, number(tt.in)); diff != "" {
-				t.Errorf("number() (-want +got):\n%s", diff)
 			}
 		})
 	}

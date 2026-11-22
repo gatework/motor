@@ -1,18 +1,16 @@
 package firewall
 
 import (
-	"context"
 	"errors"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/gatework/firemon/flow"
-	"github.com/gatework/firemon/operations"
-	"github.com/gatework/firemon/snapshot"
+	finv "github.com/gatework/firemon/inventory"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
@@ -55,43 +53,18 @@ func TestRangeFormat(t *testing.T) {
 	}
 }
 
-func TestFormatService(t *testing.T) {
-	t.Parallel()
-	all := flow.Interval{High: 65535}
-	b := flow.Interval{High: 255}
-	tests := []struct {
-		name                        string
-		proto, sport, dport, ty, co flow.Interval
-		want                        string
-	}{
-		{"any", b, all, all, b, b, "any"},
-		{"tcp port", flow.Interval{Low: 6, High: 6}, all, flow.Interval{Low: 443, High: 443}, b, b, "tcp/443"},
-		{"udp sport", flow.Interval{Low: 17, High: 17}, flow.Interval{Low: 1000, High: 1001}, flow.Interval{Low: 53, High: 53}, b, b, "udp/53 sport 1000-1001"},
-		{"icmp echo", flow.Interval{Low: 1, High: 1}, all, all, flow.Interval{Low: 8, High: 8}, flow.Interval{}, "icmp 8/0"},
-		{"gre", flow.Interval{Low: 47, High: 47}, all, all, b, b, "ip/47"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := formatService(tt.proto, tt.sport, tt.dport, tt.ty, tt.co); got != tt.want {
-				t.Fatalf("formatService() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestInferVendor(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		d    device.Device
 		want string
 	}{
-		{device.Device{Vendor: "Juniper Networks", Model: "SRX345"}, "srx"},
+		{device.Device{Vendor: "Juniper Networks", Model: "SRX345"}, ""},
 		{device.Device{Vendor: "Palo Alto Networks", OS: "PAN-OS"}, "paloalto"},
-		{device.Device{Vendor: "Fortinet", Model: "FortiGate-100F"}, "fortinet"},
+		{device.Device{Vendor: "Fortinet", Model: "FortiGate-100F"}, ""},
 		{device.Device{Vendor: "Hillstone"}, "hillstone"},
-		{device.Device{Vendor: "Huawei", Model: "USG6550"}, "huawei"},
-		{device.Device{Vendor: "Cisco", OS: "asa"}, "asa"},
+		{device.Device{Vendor: "Huawei", Model: "USG6550"}, ""},
+		{device.Device{Vendor: "Cisco", OS: "asa"}, ""},
 		{device.Device{Vendor: "Cisco", OS: "ios"}, ""},
 	}
 	for _, tt := range tests {
@@ -119,7 +92,7 @@ func TestSplitRows(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := splitRows(tt.text)
+			got, err := splitRows(tt.text, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,12 +136,12 @@ func TestNormalizeRows(t *testing.T) {
 func TestProject(t *testing.T) {
 	t.Parallel()
 	inst := Instance{ID: 7, Vendor: "hillstone"}
-	fw, err := parseConfig(t.Context(), inst, readConfig(t, "hillstone.cfg"), true, nil, DefaultMaxConfigBytes)
+	fw, err := parseConfig(t.Context(), inst, readConfig(t, "hillstone.cfg"), DefaultMaxConfigBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !fw.Complete() {
-		t.Fatalf("graph incomplete: %v", fw.Diagnostics())
+	if len(fw.Config().Diagnostics) > 0 {
+		t.Fatalf("graph incomplete: %v", fw.Config().Diagnostics)
 	}
 	p, err := project(fw)
 	if err != nil {
@@ -202,106 +175,46 @@ func TestProject(t *testing.T) {
 func TestParseConfig_Errors(t *testing.T) {
 	t.Parallel()
 	inst := Instance{ID: 1, Vendor: "hillstone"}
-	if _, err := parseConfig(t.Context(), inst, "  ", true, nil, 100); !errors.Is(err, ErrConfigEmpty) {
+	if _, err := parseConfig(t.Context(), inst, "  ", 100); !errors.Is(err, ErrConfigEmpty) {
 		t.Errorf("empty = %v", err)
 	}
-	if _, err := parseConfig(t.Context(), inst, strings.Repeat("x", 101), true, nil, 100); !errors.Is(err, ErrConfigTooLarge) {
+	if _, err := parseConfig(t.Context(), inst, strings.Repeat("x", 101), 100); !errors.Is(err, ErrConfigTooLarge) {
 		t.Errorf("large = %v", err)
 	}
-	if _, err := parseConfig(t.Context(), Instance{ID: 1, Vendor: "cisco"}, "x", true, nil, 100); !errors.Is(err, ErrVendor) {
+	if _, err := parseConfig(t.Context(), Instance{ID: 1, Vendor: "cisco"}, "x", 100); !errors.Is(err, ErrVendor) {
 		t.Errorf("vendor = %v", err)
-	}
-}
-
-// offlineInventory parses config for instance 1 and archives it.
-func offlineInventory(t *testing.T, vendor, name string, inst Instance) *inventory {
-	t.Helper()
-	ctx := context.Background()
-	inst.ID, inst.Vendor = 1, vendor
-	fw, err := parseConfig(ctx, inst, readConfig(t, name), true, nil, DefaultMaxConfigBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := snapshot.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rev, err := store.Archive(ctx, fw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := project(fw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	snap := Snapshot{ID: 11, Networks: p.networks, ZoneNetworks: mustJSON(p.zoneNetworks)}
-	return &inventory{
-		zones: map[int64]map[string][]flow.AddressRange{1: zoneRanges(snap)},
-		store: store, names: map[int64]string{1: "lab"}, basis: map[int64]int64{1: 11},
-		scopes: map[int64]scope{1: newScope(inst, snap)},
-		manifest: snapshot.Manifest{
-			Version: 1, Generation: 1, Reservations: map[string]snapshot.Reservation{},
-			Devices: map[string]snapshot.Head{deviceKey(1): {
-				Revision: rev, SemanticDigest: fw.SemanticDigest(), SourceDigest: fw.Metadata().SourceDigest,
-				Complete: true, LocationComplete: true, Generation: 1,
-			}},
-		},
 	}
 }
 
 func TestAnalyzeAndDesignOffline(t *testing.T) {
 	t.Parallel()
-	inv := offlineInventory(t, "srx", "srx.set", Instance{})
-	rows := []Row{
-		{Key: "web", Source: "192.0.2.10", Destination: "198.51.100.20", Service: "443"},
+	fw, err := parseConfig(t.Context(), Instance{ID: 1, Vendor: "paloalto"}, readConfig(t, "panos.set"), DefaultMaxConfigBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := finv.New([]finv.Member{{Name: "fw-1", Firewall: fw, Active: true}}, finv.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &inventory{native: engine, names: map[int64]string{1: "lab"}, basis: map[int64]int64{1: 11}, scopes: map[int64]scope{1: {all: true, origin: "all"}}}
+	rows := []Row{{Key: "web", Source: "192.0.2.10", Destination: "198.51.100.20", Service: "443"},
 		{Key: "ssh", Source: "192.0.2.10", Destination: "198.51.100.30", Service: "22"},
-		{Key: "bad", Source: "nope", Destination: "198.51.100.30", Service: "22"},
-	}
-	searcher, err := operations.NewSearcher(operations.SearcherOptions{Store: inv})
+		{Key: "invalid", Source: "192.0.2.300", Destination: "198.51.100.30", Service: "22"}}
+	results, gaps, err := evaluateRows(t.Context(), rows, i)
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := searcher.Query(t.Context(), operations.BatchRequest{Requests: accessRequests(rows)})
-	if err != nil {
-		t.Fatal(err)
+	if sum := summarize(results); sum.Allowed != 1 || sum.Denied != 1 || sum.Invalid != 1 || len(gaps) != 1 {
+		t.Fatalf("summary=%+v gaps=%+v results=%+v", sum, gaps, results)
 	}
-	results, gaps := condense(rows, report, inv)
-	got := map[string]string{}
-	for _, r := range results {
-		got[r.Key] = r.Verdict
+	ds, err := designRows(t.Context(), results[:2], gaps, i, time.Now())
+	if err != nil || !ds.Verified || len(ds.Devices) != 1 || ds.Devices[0].Plan == nil || !ds.Devices[0].Plan.Proof.NATUnchanged {
+		t.Fatalf("design=%+v errors=%v", ds, err)
 	}
-	want := map[string]string{"web": VerdictAllowed, "ssh": VerdictDenied, "bad": VerdictInvalid}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Fatalf("verdicts mismatch (-want +got):\n%s\nresult: %+v", diff, results)
-	}
-	if len(gaps) == 0 || gaps[0].RowKey != "ssh" || gaps[0].FromZone != "inside" || gaps[0].ToZone != "outside" {
-		t.Fatalf("gaps = %+v", gaps)
-	}
-	if s := summarize(results); s.Allowed != 1 || s.Denied != 1 || s.Invalid != 1 {
-		t.Errorf("summary = %+v", s)
-	}
-
-	designer, err := operations.NewBatchDesigner(operations.BatchDesignerOptions{Store: inv})
-	if err != nil {
-		t.Fatal(err)
-	}
-	requests, err := designRequests(gaps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	designed, err := designer.Design(t.Context(), operations.BatchRequest{Requests: requests})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dr := draftResult(gaps, designed, inv)
-	if len(dr.Devices) != 1 || dr.Devices[0].Plan == nil || !dr.Devices[0].Plan.Verified {
-		t.Fatalf("draft = %+v", dr)
-	}
-	if !slices.ContainsFunc(dr.Devices[0].Plan.Commands, func(c string) bool { return strings.Contains(c, "then permit") }) {
-		t.Errorf("commands = %v", dr.Devices[0].Plan.Commands)
-	}
-	if dr.Devices[0].Inputs[0].Disposition != "accepted" || dr.Devices[0].Changes[0].Kind != "create_rule" {
-		t.Errorf("device = %+v", dr.Devices[0])
+	i.incomplete = []int64{2}
+	results, gaps, err = evaluateRows(t.Context(), rows[:2], i)
+	if err != nil || len(gaps) != 0 || results[0].Verdict != VerdictUnknown || results[1].Verdict != VerdictUnknown {
+		t.Fatalf("partial inventory: %+v gaps=%v err=%v", results, gaps, err)
 	}
 }
 
@@ -353,28 +266,38 @@ func FuzzParseRange(f *testing.F) {
 	})
 }
 
-func TestReversePath(t *testing.T) {
-	t.Parallel()
-	zones := map[string][]flow.AddressRange{
-		"inside":  parseRanges([]string{"192.0.2.0/24"}),
-		"dmz":     parseRanges([]string{"192.0.2.128/25"}),
-		"outside": parseRanges([]string{"0.0.0.0/0"}),
+func TestPastedColumns(t *testing.T) {
+	notes := 0
+	rows, err := splitRows("web,10.1.1.1,10.2.2.2,80", &Columns{Source: 1, Destination: 2, Service: 3, Notes: &notes})
+	if err != nil || len(rows) != 1 || rows[0].Notes != "web" || rows[0].Service != "80" {
+		t.Fatalf("mapped rows = %v, %v", rows, err)
 	}
-	tests := []struct {
-		from, src string
-		want      bool
-	}{
-		{"inside", "192.0.2.10", true},
-		{"outside", "192.0.2.10", false},
-		{"dmz", "192.0.2.200", true},
-		{"inside", "192.0.2.200", false},
-		{"outside", "203.0.113.5", true},
-		{"inside", "2001:db8::1", true}, // no zone knows it: not ruled out
+	_, err = splitRows("bad", &Columns{Source: -1, Destination: 1, Service: 2})
+	if err == nil {
+		t.Fatal("accepted negative column")
 	}
-	for _, tt := range tests {
-		r, _ := parseRange(tt.src)
-		if got := reversePath(zones, tt.from, r); got != tt.want {
-			t.Errorf("reversePath(%s, %s) = %t, want %t", tt.from, tt.src, got, tt.want)
-		}
+}
+
+func TestHillstoneDraftRendersVerifiedGap(t *testing.T) {
+	fw, err := parseConfig(t.Context(), Instance{Vendor: "hillstone"}, readConfig(t, "hillstone.cfg"), DefaultMaxConfigBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, err := finv.New([]finv.Member{{Name: "fw-1", Firewall: fw, Active: true}}, finv.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &inventory{native: native, names: map[int64]string{1: "stone"}, basis: map[int64]int64{1: 1}, revisions: map[int64]string{1: "archive"}, scopes: map[int64]scope{1: {all: true}}}
+	rows, gaps, err := evaluateRows(t.Context(), []Row{{Source: "192.0.2.10", Destination: "198.51.100.30", Service: "22"}}, i)
+	if err != nil || len(gaps) != 1 {
+		t.Fatalf("analysis=%+v gaps=%+v err=%v", rows, gaps, err)
+	}
+	result, err := designRows(t.Context(), rows, gaps, i, time.Now())
+	if err != nil || !result.Verified || len(result.Devices) != 1 {
+		t.Fatalf("draft=%+v err=%v", result, err)
+	}
+	d := result.Devices[0]
+	if d.Revision != "archive" || d.Plan == nil || !d.Plan.Verified || len(d.Plan.Commands) == 0 || len(d.Plan.Rollback) == 0 {
+		t.Fatalf("draft=%+v plan=%+v", d, d.Plan)
 	}
 }

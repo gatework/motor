@@ -13,8 +13,12 @@ import (
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 
-	vxlan "github.com/gatework/go-vxlan"
-	"github.com/gatework/go-vxlan/collect"
+	fabricdevice "github.com/gatework/fabric/device"
+	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/database"
@@ -224,10 +228,6 @@ func (r *Runner) readDevice(ctx context.Context, c Collection, tg CollectionTarg
 	if resolved.Profile != platformNXOS {
 		return TargetFailed, "unsupported_platform"
 	}
-	profile, err := r.svc.profiles.Fetch(platformNXOS, resolved.Device.Model)
-	if err != nil {
-		return TargetFailed, "unsupported_platform"
-	}
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
 			return TargetFailed, "device_quarantined"
@@ -235,23 +235,22 @@ func (r *Runner) readDevice(ctx context.Context, c Collection, tg CollectionTarg
 		return TargetFailed, "device_busy"
 	}
 	dctx, cancel := context.WithTimeout(ctx, r.svc.cfg.DeviceTimeout)
-	snap, err := collect.Collect(dctx, opener(r.dial, resolved), collect.Request{
-		Target:     vxlan.Record{"host": hostOf(resolved.Device), "name": resolved.Device.Name, "model": resolved.Device.Model},
-		Profile:    profile,
-		Dimensions: dimensions(c.Mode),
-	})
+	dims := dimensions(c.Mode)
+	sw, snap := r.collectSwitch(dctx, resolved, dims)
 	cancel()
 	if relErr := r.leases.Release(ctx, tg.DeviceID, holder, access.OutcomeKnown, ""); relErr != nil {
 		r.log.WarnContext(ctx, "fabric read lease release failed", slog.Int64("device_id", tg.DeviceID), slog.Any("error", relErr))
-	}
-	if err != nil {
-		return TargetFailed, "collection_failed"
 	}
 	if err := r.svc.storeSnapshot(context.WithoutCancel(ctx), c.ID, tg.DeviceID, snap); err != nil {
 		r.log.ErrorContext(ctx, "fabric evidence not stored", slog.Int64("device_id", tg.DeviceID), slog.Any("error", err))
 		return TargetFailed, "evidence_not_stored"
 	}
-	return snapshotOutcome(snap, dimensions(c.Mode))
+	if usages := capacityUsages(sw); len(usages) > 0 {
+		if err := r.svc.db.WithContext(context.WithoutCancel(ctx)).Model(&CollectionTarget{}).Where("id = ?", tg.ID).Select("capacity").Updates(CollectionTarget{Capacity: usages}).Error; err != nil {
+			return TargetFailed, "evidence_not_stored"
+		}
+	}
+	return snapshotOutcome(snap, dims)
 }
 
 // settleCollection counts targets and finishes the collection.
@@ -300,22 +299,76 @@ func (s *Service) settleCollection(ctx context.Context, id int64, code string) e
 	})
 }
 
-// snapshotOutcome classifies a device's snapshot over the requested
-// dimensions and returns the first collection issue as the code.
-func snapshotOutcome(snap vxlan.Snapshot, dims []string) (TargetStatus, string) {
-	complete, usable := 0, 0
-	for _, d := range dims {
-		switch snap.Dimensions[d].Status {
-		case "complete":
-			complete++
-			usable++
-		case "partial":
-			usable++
+// collectSwitch gathers a leased device's requested evidence in probe order.
+func (r *Runner) collectSwitch(ctx context.Context, target access.Target, dims []evidence.Dimension) (*fabricdevice.Switch, observationsByDimension) {
+	sw := &fabricdevice.Switch{Identity: switchIdentity(target.Device, "")}
+	out := make(observationsByDimension, len(dims))
+	dialErr := r.dial(ctx, target, func(ctx context.Context, c Conversation) error {
+		for _, dim := range dims {
+			out[dim] = readDimension(ctx, c, sw, dim)
+		}
+		return nil
+	})
+	for _, dim := range dims {
+		if _, ok := out[dim]; !ok {
+			out[dim] = failedDimension(dialErr)
 		}
 	}
+	return sw, out
+}
+
+func readDimension(ctx context.Context, c Conversation, sw *fabricdevice.Switch, dim evidence.Dimension) collectedDimension {
+	if sw.Configured() && nxos.Absent(sw.Config, dim) {
+		sw.Coverage = sw.Coverage.With(dim, evidence.StatusComplete)
+		return collectedDimension{status: evidence.StatusComplete, at: time.Now(), facts: dimensionFacts(sw, dim)}
+	}
+	command, err := (nxos.Profile{}).Command(dim)
+	if err != nil {
+		return failedDimension(err)
+	}
+	raw, err := c.Read(ctx, command)
+	if err != nil {
+		return failedDimension(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return failedDimension(err)
+	}
+	if len(raw) > parse.DefaultMaxBytes {
+		return failedDimension(failure.New(failure.CodeLimit, "read device output"))
+	}
+	nxos.Observe(ctx, sw, dim, nxos.Text(ctx, capture.Output{Command: command, Raw: raw}))
+	if err := ctx.Err(); err != nil {
+		return failedDimension(err)
+	}
+	status := sw.Coverage.Status(dim)
+	if dim == fabricdevice.DimConfig && (sw.Config == nil || sw.Config.Hostname == "") && status.Complete() {
+		sw.Coverage = sw.Coverage.With(dim, evidence.StatusFailed)
+		return collectedDimension{status: evidence.StatusFailed, at: time.Now(), issues: []evidence.Issue{{Code: nxos.IssueConfigMalformed}}}
+	}
+	return collectedDimension{status: status, at: time.Now(), facts: dimensionFacts(sw, dim), issues: sw.Issues[dim]}
+}
+
+func failedDimension(err error) collectedDimension {
+	code := failure.Primary(err)
+	return collectedDimension{status: evidence.StatusFailed, at: time.Now(), issues: []evidence.Issue{{Code: code.String()}}}
+}
+
+// snapshotOutcome classifies a device's snapshot over the requested
+// dimensions and returns the first issue as the code.
+func snapshotOutcome(snap observationsByDimension, dims []evidence.Dimension) (TargetStatus, string) {
+	complete, usable := 0, 0
 	code := ""
-	if c, ok := snap.Dimensions["collection"]; ok && len(c.Issues) > 0 {
-		code, _ = c.Issues[0]["code"].(string)
+	for _, dim := range dims {
+		o := snap[dim]
+		if o.status.Complete() {
+			complete++
+		}
+		if o.status.Usable() {
+			usable++
+		}
+		if code == "" && len(o.issues) > 0 && !o.status.Complete() {
+			code = o.issues[0].Code
+		}
 	}
 	switch {
 	case complete == len(dims):
@@ -325,8 +378,9 @@ func snapshotOutcome(snap vxlan.Snapshot, dims []string) (TargetStatus, string) 
 			code = "collection_failed"
 		}
 		return TargetFailed, code
+	default:
+		return TargetPartial, code
 	}
-	return TargetPartial, code
 }
 
 func collectionTaskID(id int64) string { return "fabric-collect-" + strconv.FormatInt(id, 10) }

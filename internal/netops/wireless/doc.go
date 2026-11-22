@@ -4,8 +4,7 @@
 // A controller is an inventory device of type wireless_controller. Its
 // evidence is read by a Collection, which runs as the asynq task
 // wireless:collect on the default queue under a read device lease, using
-// go-wireless to send read-only commands and parse their output. Nothing is
-// ever written to a device.
+// net-connector to run read-only commands and wireless to decode their output.
 //
 // A dimension (access_points, radios, bsses, clients, lldp) replaces the
 // stored facts only when its observation is complete; partial or failed

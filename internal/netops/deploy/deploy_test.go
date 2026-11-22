@@ -3,13 +3,13 @@ package deploy_test
 import (
 	"context"
 	"errors"
+
 	"log/slog"
+
 	"testing"
 	"time"
 
 	"gorm.io/gorm"
-
-	"github.com/gatework/net-connector/connector"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/deploy"
@@ -29,13 +29,40 @@ func (r resolver) Resolve(ctx context.Context, id int64, _ access.Mode) (access.
 
 type session struct {
 	runErr, closeErr error
+	result           access.Result
+	executed, closed *bool
 }
 
-func (s session) ExecuteScript(context.Context, connector.Script, connector.ExecuteOptions) (connector.Result, error) {
-	return connector.Result{}, s.runErr
+func (s session) ExecuteScript(context.Context, access.Script) (access.Result, error) {
+	if s.executed != nil {
+		*s.executed = true
+	}
+	return s.result, s.runErr
 }
 
-func (s session) Close() error { return s.closeErr }
+func (s session) Close() error {
+	if s.closed != nil {
+		*s.closed = true
+	}
+	return s.closeErr
+}
+
+func terminalResult(t *testing.T, body, reject string) (access.Result, error) {
+	t.Helper()
+	script, err := access.ParseScript(body)
+	if err != nil {
+		return access.Result{}, err
+	}
+	var res access.Result
+	for _, cmd := range script {
+		res.Attempts = append(res.Attempts, access.Attempt{Command: cmd.Text, Complete: true, Written: len(cmd.Text) + 1})
+		if cmd.Text == reject {
+			return res, errors.New("command rejected")
+		}
+		res.Accepted++
+	}
+	return res, nil
+}
 
 type fixture struct {
 	db     *gorm.DB
@@ -65,6 +92,9 @@ func (f fixture) queue(t *testing.T, key string) deploy.Target {
 		Targets: []deploy.TargetInput{{DeviceID: f.dev.ID, Script: "system-view\nvlan 10\n"}},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Approve(t.Context(), 2, d.ID, deploy.Approval{Version: d.Version, WindowStart: time.Now().Add(-time.Minute), WindowEnd: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Model(&deploy.Deployment{}).Where("id = ?", d.ID).Update("status", deploy.StatusQueued).Error; err != nil {
@@ -119,7 +149,18 @@ func TestRunner_Outcomes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := setup(t)
-			got, d := f.run(t, f.queue(t, "8a9a4c1e-6f7b-4c2d-9e1a-0b2c3d4e5f60"), tt.sess, tt.dialErr)
+			tg := f.queue(t, "8a9a4c1e-6f7b-4c2d-9e1a-0b2c3d4e5f60")
+			if tt.dialErr == nil && tt.sess.runErr == nil {
+				var err error
+				tt.sess.result, err = terminalResult(t, tg.Script, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, d := f.run(t, tg, tt.sess, tt.dialErr)
+			if tt.want == deploy.TargetSucceeded && got.CompletedSteps != tg.CommandCount {
+				t.Fatalf("confirmed steps = %d, want %d", got.CompletedSteps, tg.CommandCount)
+			}
 			if got.Status != tt.want || d.Status != tt.wantDeploy {
 				t.Fatalf("target %s (%s), deployment %s; want %s, %s", got.Status, got.ErrorCode, d.Status, tt.want, tt.wantDeploy)
 			}
@@ -175,5 +216,134 @@ func TestService_CancelPending(t *testing.T) {
 	got, d := f.run(t, tg, session{}, nil)
 	if got.Status != deploy.TargetCancelled || d.Status != deploy.StatusCancelled {
 		t.Fatalf("after cancel: target %s, deployment %s", got.Status, d.Status)
+	}
+}
+
+func TestRunner_CancelDuringDial(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	tg := f.queue(t, "1a9a4c1e-6f7b-4c2d-9e1a-0b2c3d4e5f60")
+	var executed, closed bool
+	dial := func(ctx context.Context, _ access.Target) (deploy.Session, error) {
+		if err := f.svc.Cancel(ctx, 1, tg.DeploymentID); err != nil {
+			t.Fatal(err)
+		}
+		return session{executed: &executed, closed: &closed}, nil
+	}
+	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler))
+	if err := r.RunTarget(t.Context(), tg.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Take(&tg, tg.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if executed || !closed || tg.Attempted || tg.Status != deploy.TargetCancelled {
+		t.Fatalf("executed=%t closed=%t attempted=%t status=%s", executed, closed, tg.Attempted, tg.Status)
+	}
+}
+
+func TestRunner_UnrecordedReceiptsQuarantine(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	tg := f.queue(t, "1a9a4c1e-6f7b-4c2d-9e1a-0b2c3d4e5f60")
+	if err := f.db.Exec("ALTER TABLE deployment_receipts ADD CHECK (false)").Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := terminalResult(t, tg.Script, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, d := f.run(t, tg, session{result: result}, nil)
+	if !got.Attempted || got.CompletedSteps != 0 || got.ErrorCode != "receipts_not_recorded" || got.Status != deploy.TargetUncertain || d.Status != deploy.StatusUncertain {
+		t.Fatalf("target attempted=%t steps=%d code=%s status=%s deployment=%s", got.Attempted, got.CompletedSteps, got.ErrorCode, got.Status, d.Status)
+	}
+	if err := f.leases.Acquire(t.Context(), f.dev.ID, "probe", time.Minute); !errors.Is(err, access.ErrQuarantined) {
+		t.Fatalf("Acquire() = %v, want ErrQuarantined", err)
+	}
+}
+
+func TestRunner_LostLeaseDuringDial(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	tg := f.queue(t, "1a9a4c1e-6f7b-4c2d-9e1a-0b2c3d4e5f60")
+	var executed, closed bool
+	dial := func(ctx context.Context, _ access.Target) (deploy.Session, error) {
+		if err := f.db.Model(&access.Lease{}).Where("device_id = ?", f.dev.ID).Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+			t.Fatal(err)
+		}
+		if n, err := f.leases.Sweep(ctx); err != nil || n != 1 {
+			t.Fatalf("Sweep() = %d, %v", n, err)
+		}
+		return session{executed: &executed, closed: &closed}, nil
+	}
+	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler))
+	if err := r.RunTarget(t.Context(), tg.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Take(&tg, tg.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if executed || !closed || tg.Attempted || tg.Status != deploy.TargetFailed {
+		t.Fatalf("executed=%t closed=%t attempted=%t status=%s", executed, closed, tg.Attempted, tg.Status)
+	}
+	if err := f.leases.Acquire(t.Context(), f.dev.ID, "probe", time.Minute); !errors.Is(err, access.ErrQuarantined) {
+		t.Fatalf("Acquire() = %v, want ErrQuarantined", err)
+	}
+}
+
+func TestRunner_RejectedPromptDoesNotAdvanceProgress(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	tg := f.queue(t, "1a9a4c1e-6f7b-4c2d-9e1a-0b2c3d4e5f60")
+	result, err := terminalResult(t, tg.Script, "vlan 10")
+	if err == nil {
+		t.Fatal("expected a rejected command")
+	}
+	got, _ := f.run(t, tg, session{result: result, runErr: err}, nil)
+	var receipts []deploy.Receipt
+	if err := f.db.Where("target_id = ?", tg.ID).Order("step").Find(&receipts).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(receipts) != 2 || !receipts[1].Complete || got.CompletedSteps != 1 || got.Status != deploy.TargetUncertain {
+		t.Fatalf("receipts=%d accepted=%d status=%s", len(receipts), got.CompletedSteps, got.Status)
+	}
+}
+
+func TestApproval_RevisionAndWindow(t *testing.T) {
+	f := setup(t)
+	in := deploy.Input{RequestKey: "approval-test", Title: "review", Targets: []deploy.TargetInput{{DeviceID: f.dev.ID, Script: "vlan 100"}}}
+	ctx := t.Context()
+	d, err := f.svc.Create(ctx, 1, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Execute(ctx, 1, d.ID, d.Version); err == nil {
+		t.Fatal("unapproved execution")
+	}
+	in.Version = d.Version
+	d, err = f.svc.Update(ctx, 2, d.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := deploy.Approval{Version: d.Version, WindowStart: time.Now().Add(time.Hour), WindowEnd: time.Now().Add(2 * time.Hour)}
+	for _, actor := range []int64{1, 2} {
+		if _, err := f.svc.Approve(ctx, actor, d.ID, a); err == nil {
+			t.Fatalf("self approval by %d", actor)
+		}
+	}
+	d, err = f.svc.Approve(ctx, 3, d.ID, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Execute(ctx, 2, d.ID, d.Version); err == nil {
+		t.Fatal("execution before window")
+	}
+	if _, err := f.svc.Approve(ctx, 4, d.ID, a); !errors.Is(err, deploy.ErrConflict) {
+		t.Fatalf("stale approval: %v", err)
+	}
+	in.Version = d.Version
+	revised, err := f.svc.Update(ctx, 2, d.ID, in)
+	if err != nil || revised.ApprovedBy != nil || revised.WindowStart != nil {
+		t.Fatalf("editing approved revision: %+v, %v", revised, err)
 	}
 }

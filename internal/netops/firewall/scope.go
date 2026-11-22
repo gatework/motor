@@ -5,14 +5,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gatework/firemon/flow"
+	"github.com/gatework/firemon/traffic"
 )
 
 // scope is the part of an instance's traffic that queries care about.
 type scope struct {
 	origin   string
 	zones    map[string]bool
-	networks flow.AddressSet
+	networks traffic.AddressSet
 	all      bool // no settings: every hit is in scope
 }
 
@@ -21,25 +21,25 @@ func newScope(inst Instance, snap Snapshot) scope {
 	for _, z := range inst.ProtectedZones {
 		sc.zones[z] = true
 	}
-	var ranges []flow.AddressRange
-	zn := zoneNetworks(snap)
+	var nets []string
+	zn := effectiveZoneNetworks(inst, snap)
 	switch {
 	case len(inst.ProtectedNetworks) > 0:
 		sc.origin = "networks"
-		ranges = parseRanges(inst.ProtectedNetworks)
+		nets = slices.Clone(inst.ProtectedNetworks)
 		for z := range sc.zones {
-			ranges = append(ranges, parseRanges(zn[z])...)
+			nets = append(nets, zn[z]...)
 		}
 	case len(inst.ProtectedZones) > 0:
 		sc.origin = "zones"
 		for z := range sc.zones {
-			ranges = append(ranges, parseRanges(zn[z])...)
+			nets = append(nets, zn[z]...)
 		}
 	default:
 		sc.origin, sc.all = "all", true
-		ranges = parseRanges(snap.Networks)
+		nets = snap.Networks
 	}
-	sc.networks, _ = flow.NewAddressSet(ranges...)
+	sc.networks, _ = addressSet(nets)
 	return sc
 }
 
@@ -52,18 +52,11 @@ func zoneNetworks(snap Snapshot) map[string][]string {
 }
 
 func normalizeNetworks(in []string) ([]string, error) {
-	ranges := make([]flow.AddressRange, 0, len(in))
-	for _, s := range in {
-		if strings.TrimSpace(s) == "" {
-			continue
-		}
-		r, err := parseRange(s)
-		if err != nil {
-			return nil, ErrNetworkInvalid.WithMessage("网段格式不正确: " + s)
-		}
-		ranges = append(ranges, r)
+	set, err := addressSet(slices.DeleteFunc(slices.Clone(in), func(s string) bool { return strings.TrimSpace(s) == "" }))
+	if err != nil {
+		return nil, ErrNetworkInvalid
 	}
-	return normalized(ranges), nil
+	return formatRanges(set.Ranges()), nil
 }
 
 func uniqueSorted(in []string) []string {
@@ -82,4 +75,36 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+func storedBindings(inst Instance) map[string][]string {
+	out := map[string][]string{}
+	if len(inst.ZoneBindings) > 0 {
+		_ = json.Unmarshal(inst.ZoneBindings, &out)
+	}
+	return out
+}
+
+func normalizeZoneBindings(input map[string][]string) (map[string][]string, error) {
+	out := make(map[string][]string, len(input))
+	for zone, source := range input {
+		networks, err := normalizeNetworks(source)
+		if err != nil {
+			return nil, err
+		}
+		if len(networks) > 0 {
+			out[zone] = networks
+		}
+	}
+	return out, nil
+}
+
+func effectiveZoneNetworks(inst Instance, snap Snapshot) map[string][]string {
+	zones := zoneNetworks(snap)
+	for zone, nets := range storedBindings(inst) {
+		if _, exists := zones[zone]; exists {
+			zones[zone] = nets
+		}
+	}
+	return zones
 }

@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/gatework/fabric/capacity"
 )
 
 // Fabric is a VXLAN/EVPN fabric, normally one per site.
@@ -168,15 +170,16 @@ const (
 
 // CollectionTarget is one device of a collection.
 type CollectionTarget struct {
-	ID           int64        `json:"id"`
-	CollectionID int64        `json:"-"`
-	DeviceID     int64        `json:"deviceId"`
-	DeviceIP     string       `json:"deviceIp"`
-	DeviceName   string       `json:"deviceName"`
-	Status       TargetStatus `json:"status"`
-	ErrorCode    string       `json:"errorCode"`
-	StartedAt    *time.Time   `json:"startedAt"`
-	FinishedAt   *time.Time   `json:"finishedAt"`
+	Capacity     []capacity.Usage `json:"capacity" gorm:"serializer:json;type:jsonb"`
+	ID           int64            `json:"id"`
+	CollectionID int64            `json:"-"`
+	DeviceID     int64            `json:"deviceId"`
+	DeviceIP     string           `json:"deviceIp"`
+	DeviceName   string           `json:"deviceName"`
+	Status       TargetStatus     `json:"status"`
+	ErrorCode    string           `json:"errorCode"`
+	StartedAt    *time.Time       `json:"startedAt"`
+	FinishedAt   *time.Time       `json:"finishedAt"`
 }
 
 // TableName implements gorm's tabler.
@@ -202,7 +205,7 @@ type Assessment struct {
 // TableName implements gorm's tabler.
 func (Assessment) TableName() string { return "fabric_assessments" }
 
-// Finding is one finding of an assessment. Data is the go-netops finding.
+// Finding is one finding of an assessment. Data is the NetOps finding.
 type Finding struct {
 	ID           int64           `json:"id"`
 	AssessmentID int64           `json:"assessmentId"`
@@ -236,6 +239,9 @@ const (
 // Change is an operator-approved increment copied from a standard device
 // to target leaves.
 type Change struct {
+	ApprovedBy      *int64       `json:"approvedBy"`
+	WindowStart     *time.Time   `json:"windowStart"`
+	WindowEnd       *time.Time   `json:"windowEnd"`
 	ID              int64        `json:"id"`
 	FabricID        int64        `json:"fabricId"`
 	RequestKey      string       `json:"-"`
@@ -304,14 +310,15 @@ func (ChangeTarget) TableName() string { return "fabric_change_targets" }
 
 // Receipt is what a device answered to one command of a change.
 type Receipt struct {
-	ID        int64     `json:"-"`
-	TargetID  int64     `json:"targetId"`
-	Step      int       `json:"step"`
-	Command   string    `json:"command"`
-	Output    string    `json:"output"`
-	Written   int       `json:"written"`
-	Complete  bool      `json:"complete"`
-	CreatedAt time.Time `json:"createdAt"`
+	WriteUnconfirmed bool      `json:"writeUnconfirmed"`
+	ID               int64     `json:"-"`
+	TargetID         int64     `json:"targetId"`
+	Step             int       `json:"step"`
+	Command          string    `json:"command"`
+	Output           string    `json:"output"`
+	Written          int       `json:"written"`
+	Complete         bool      `json:"complete"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // TableName implements gorm's tabler.

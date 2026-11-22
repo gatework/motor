@@ -2,10 +2,12 @@ package access
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
-	"github.com/gatework/net-connector/platform"
+	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/vendors"
+	"github.com/gatework/netops/device"
 )
 
 // unsupportedPlatform matches inventory that a connector profile must not
@@ -14,18 +16,20 @@ var unsupportedPlatform = regexp.MustCompile(`(?i)\b(?:ios[\s_-]*xr|asa\d*|firep
 
 // Profiles infers and looks up net-connector platforms.
 type Profiles struct {
-	registry *vendors.Registry
+	registry *driver.Registry
 }
 
 // NewProfiles returns the profile catalogue of net-connector's built-in
 // platforms.
 func NewProfiles() Profiles {
-	return Profiles{registry: vendors.NewBuiltinRegistry()}
+	return Profiles{registry: vendors.Builtin()}
 }
 
 // Names lists every profile an operator may choose.
 func (p Profiles) Names() []string {
-	return p.registry.Names()
+	names := p.registry.Platforms()
+	slices.Sort(names)
+	return names
 }
 
 // Valid reports whether name is a known profile.
@@ -35,7 +39,7 @@ func (p Profiles) Valid(name string) bool {
 }
 
 // Lookup returns the platform driver for name.
-func (p Profiles) Lookup(name string) (platform.Platform, error) {
+func (p Profiles) Lookup(name string) (driver.Driver, error) {
 	return p.registry.Lookup(name)
 }
 
@@ -46,7 +50,7 @@ func (p Profiles) Infer(vendor, os, model, deviceType string) string {
 	if unsupportedPlatform.MatchString(os + " " + model) {
 		return ""
 	}
-	name, ok := p.registry.ResolvePlatform(platform.Identity{Vendor: vendor, OS: os, Model: model})
+	name, ok := p.registry.Classify(device.Identity{Vendor: vendor, OS: os, Model: model})
 	if !ok {
 		return ""
 	}

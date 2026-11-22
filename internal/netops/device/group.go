@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database"
@@ -37,8 +38,16 @@ type GroupInput struct {
 type GroupNode struct {
 	Group
 
-	DeviceCount int64        `json:"deviceCount"`
-	Children    []*GroupNode `json:"children"`
+	DirectDeviceCount int64        `json:"directDeviceCount"`
+	DeviceCount       int64        `json:"deviceCount"`
+	Children          []*GroupNode `json:"children"`
+}
+
+// GroupTree describes the hierarchy and inventory totals for the group sidebar.
+type GroupTree struct {
+	Items                []*GroupNode `json:"items"`
+	TotalDeviceCount     int64        `json:"totalDeviceCount"`
+	UngroupedDeviceCount int64        `json:"ungroupedDeviceCount"`
 }
 
 // Groups manages device groups.
@@ -51,30 +60,32 @@ func NewGroups(db *gorm.DB) *Groups {
 	return &Groups{db: db}
 }
 
-// Tree returns every group as a forest with direct device counts.
-func (s *Groups) Tree(ctx context.Context) ([]*GroupNode, error) {
+// Tree returns every group with counts for direct members and the complete subtree.
+func (s *Groups) Tree(ctx context.Context) (GroupTree, error) {
 	db := s.db.WithContext(ctx)
 	rows, err := loadGroups(db)
 	if err != nil {
-		return nil, err
+		return GroupTree{}, err
 	}
 	var counts []struct {
 		GroupID int64
 		N       int64
 	}
-	if err := db.Model(&Device{}).Select("group_id, count(*) AS n").Where("group_id IS NOT NULL").
+	if err := db.Model(&Device{}).Select("coalesce(group_id, 0) AS group_id, count(*) AS n").
 		Group("group_id").Scan(&counts).Error; err != nil {
-		return nil, fmt.Errorf("device: count by group: %w", err)
+		return GroupTree{}, fmt.Errorf("device: count by group: %w", err)
 	}
 	byGroup := make(map[int64]int64, len(counts))
+	tree := GroupTree{Items: []*GroupNode{}}
 	for _, c := range counts {
+		tree.TotalDeviceCount += c.N
 		byGroup[c.GroupID] = c.N
 	}
 	nodes := make(map[int64]*GroupNode, len(rows))
 	for _, g := range rows {
-		nodes[g.ID] = &GroupNode{Group: g, DeviceCount: byGroup[g.ID], Children: []*GroupNode{}}
+		nodes[g.ID] = &GroupNode{Group: g, DirectDeviceCount: byGroup[g.ID], Children: []*GroupNode{}}
 	}
-	roots := []*GroupNode{}
+	tree.UngroupedDeviceCount = byGroup[0]
 	for _, g := range rows {
 		n := nodes[g.ID]
 		if g.ParentID != nil {
@@ -83,9 +94,12 @@ func (s *Groups) Tree(ctx context.Context) ([]*GroupNode, error) {
 				continue
 			}
 		}
-		roots = append(roots, n)
+		tree.Items = append(tree.Items, n)
 	}
-	return roots, nil
+	for _, root := range tree.Items {
+		countSubtree(root)
+	}
+	return tree, nil
 }
 
 // Create adds a group.
@@ -103,9 +117,14 @@ func (s *Groups) Create(ctx context.Context, actor int64, in GroupInput) (Group,
 
 // Update edits a group, checking its version and that it does not become
 // its own ancestor.
-func (s *Groups) Update(ctx context.Context, actor, id int64, in GroupInput) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (s *Groups) Update(ctx context.Context, actor, id int64, in GroupInput) (Group, error) {
+	var updated Group
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if in.ParentID != nil {
+			// Serialize hierarchy changes so concurrent moves cannot introduce a cycle.
+			if err := tx.Exec("LOCK TABLE device_groups IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+				return fmt.Errorf("device: lock group hierarchy: %w", err)
+			}
 			var cycle bool
 			err := tx.Raw(`WITH RECURSIVE up AS (SELECT id, parent_id FROM device_groups WHERE id = ?
 				UNION ALL SELECT g.id, g.parent_id FROM device_groups g JOIN up ON g.id = up.parent_id)
@@ -117,7 +136,7 @@ func (s *Groups) Update(ctx context.Context, actor, id int64, in GroupInput) err
 				return ErrGroupCycle
 			}
 		}
-		res := tx.Model(&Group{}).Where("id = ? AND version = ?", id, in.Version).Updates(map[string]any{
+		res := tx.Model(&updated).Clauses(clause.Returning{}).Where("id = ? AND version = ?", id, in.Version).Updates(map[string]any{
 			"parent_id": in.ParentID, "code": in.Code, "name": in.Name, "description": in.Description,
 			"marker": in.Marker, "enabled": in.Enabled, "position": in.Position,
 			"version": gorm.Expr("version + 1"), "updated_by": actor, "updated_at": time.Now(),
@@ -127,6 +146,7 @@ func (s *Groups) Update(ctx context.Context, actor, id int64, in GroupInput) err
 		}
 		return database.Affected(res, ErrGroupConflict)
 	})
+	return updated, err
 }
 
 // Delete removes a group with no children and no devices.
@@ -164,4 +184,12 @@ func groupWriteError(err error) error {
 		return ErrGroupNotFound.WithMessage("上级分组不存在")
 	}
 	return fmt.Errorf("device: write group: %w", err)
+}
+
+func countSubtree(n *GroupNode) int64 {
+	n.DeviceCount = n.DirectDeviceCount
+	for _, child := range n.Children {
+		n.DeviceCount += countSubtree(child)
+	}
+	return n.DeviceCount
 }

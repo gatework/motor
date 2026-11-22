@@ -12,8 +12,7 @@ import (
 
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
-
-	"github.com/gatework/net-connector/connector"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/apperr"
@@ -54,6 +53,8 @@ type TargetInput struct {
 // Input creates or edits a deployment. Without ScheduledAt it is a draft
 // until executed.
 type Input struct {
+	template    *Template
+	managed     *ManagedPlan
 	RequestKey  string        `json:"requestKey" binding:"required,uuid"`
 	Title       string        `json:"title" binding:"required,max=200"`
 	ScheduledAt *time.Time    `json:"scheduledAt"`
@@ -183,13 +184,17 @@ func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return Deployment{}, fmt.Errorf("deploy: find request: %w", err)
 	}
-	targets, err := s.prepare(ctx, in.Targets)
+	targets, err := s.prepare(ctx, in.Targets, in.template)
 	if err != nil {
 		return Deployment{}, err
 	}
 	d := Deployment{
-		Title: in.Title, Status: statusFor(in.ScheduledAt), RequestKey: in.RequestKey, PayloadHash: hash,
+		Risk: "high", Title: in.Title, Status: statusFor(in.ScheduledAt), RequestKey: in.RequestKey, PayloadHash: hash,
 		ScheduledAt: in.ScheduledAt, TargetCount: len(targets), Version: 1, CreatedBy: actor, UpdatedBy: &actor,
+	}
+	if in.template != nil {
+		d.TemplateID = in.template.ID
+		d.Risk = in.template.Risk
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&d).Error; err != nil {
@@ -198,12 +203,9 @@ func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment
 			}
 			return fmt.Errorf("deploy: create: %w", err)
 		}
-		return insertTargets(tx, d.ID, targets, actor, "create")
+		return insertTargets(tx, d.ID, targets, actor, "create", in.managed)
 	})
 	if err != nil {
-		return Deployment{}, err
-	}
-	if err := s.schedule(ctx, d); err != nil {
 		return Deployment{}, err
 	}
 	return d, nil
@@ -212,7 +214,7 @@ func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment
 // Update replaces a draft or scheduled deployment's title, schedule and
 // targets.
 func (s *Service) Update(ctx context.Context, actor, id int64, in Input) (Deployment, error) {
-	targets, err := s.prepare(ctx, in.Targets)
+	targets, err := s.prepare(ctx, in.Targets, in.template)
 	if err != nil {
 		return Deployment{}, err
 	}
@@ -222,11 +224,12 @@ func (s *Service) Update(ctx context.Context, actor, id int64, in Input) (Deploy
 		if err != nil {
 			return err
 		}
-		if !cur.Editable() {
+		if !cur.Editable() || cur.TemplateID != "" {
 			return ErrNotEditable
 		}
 		res := tx.Model(&Deployment{}).Where("id = ? AND version = ?", id, in.Version).Updates(map[string]any{
 			"title": in.Title, "status": statusFor(in.ScheduledAt), "scheduled_at": in.ScheduledAt,
+			"approved_by": nil, "window_start": nil, "window_end": nil,
 			"target_count": len(targets), "version": gorm.Expr("version + 1"),
 			"updated_by": actor, "updated_at": s.now(),
 		})
@@ -236,16 +239,13 @@ func (s *Service) Update(ctx context.Context, actor, id int64, in Input) (Deploy
 		if err := tx.Where("deployment_id = ?", id).Delete(&Target{}).Error; err != nil {
 			return fmt.Errorf("deploy: replace targets: %w", err)
 		}
-		if err := insertTargets(tx, id, targets, actor, "edit"); err != nil {
+		if err := insertTargets(tx, id, targets, actor, "edit", nil); err != nil {
 			return err
 		}
 		d, err = s.load(tx, id)
 		return err
 	})
 	if err != nil {
-		return Deployment{}, err
-	}
-	if err := s.schedule(ctx, d); err != nil {
 		return Deployment{}, err
 	}
 	return d, nil
@@ -264,8 +264,14 @@ func (s *Service) Execute(ctx context.Context, actor, id, version int64) error {
 		if !cur.Editable() {
 			return ErrNotEditable
 		}
+		if cur.Version != version {
+			return ErrConflict
+		}
+		if !cur.inWindow(s.now()) {
+			return errApprovalRequired
+		}
 		res := tx.Model(&Deployment{}).Where("id = ? AND version = ?", id, version).Updates(map[string]any{
-			"status": StatusQueued, "version": gorm.Expr("version + 1"), "updated_by": actor, "updated_at": s.now(),
+			"status": StatusQueued, "version": gorm.Expr("version + 1"), "updated_at": s.now(),
 		})
 		if err := database.Affected(res, ErrConflict); err != nil {
 			return err
@@ -283,7 +289,7 @@ func (s *Service) Execute(ctx context.Context, actor, id, version int64) error {
 func (s *Service) Cancel(ctx context.Context, actor, id int64) error {
 	var running []int64
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		cur, err := s.load(tx, id)
+		cur, err := s.load(tx.Clauses(clause.Locking{Strength: "UPDATE"}), id)
 		if err != nil {
 			return err
 		}
@@ -295,7 +301,7 @@ func (s *Service) Cancel(ctx context.Context, actor, id int64) error {
 		}).Error; err != nil {
 			return fmt.Errorf("deploy: cancel %d: %w", id, err)
 		}
-		if err := tx.Model(&Target{}).Where("deployment_id = ? AND status = ?", id, TargetPending).
+		if err := tx.Model(&Target{}).Where("deployment_id = ? AND status IN ? AND NOT attempted", id, []TargetStatus{TargetPending, TargetRunning}).
 			Updates(map[string]any{"status": TargetCancelled, "error_code": "cancelled", "finished_at": s.now()}).Error; err != nil {
 			return fmt.Errorf("deploy: cancel targets %d: %w", id, err)
 		}
@@ -318,7 +324,7 @@ func (s *Service) Cancel(ctx context.Context, actor, id int64) error {
 	return nil
 }
 
-// Retry creates and queues a deployment of the targets that failed before
+// Retry creates a new draft deployment of the targets that failed before
 // anything was written. Uncertain targets are never retried.
 func (s *Service) Retry(ctx context.Context, actor, id int64, requestKey string) (Deployment, error) {
 	if !s.cfg.Enabled {
@@ -327,6 +333,9 @@ func (s *Service) Retry(ctx context.Context, actor, id int64, requestKey string)
 	src, err := s.Get(ctx, id)
 	if err != nil {
 		return Deployment{}, err
+	}
+	if src.TemplateID == "firewall-policy" || src.TemplateID == "wireless-client" {
+		return Deployment{}, ErrNothingToRetry.WithMessage("请从当前业务记录重新生成变更草稿")
 	}
 	var in []TargetInput
 	for _, t := range src.Targets {
@@ -342,15 +351,19 @@ func (s *Service) Retry(ctx context.Context, actor, id int64, requestKey string)
 	if len(in) == 0 {
 		return Deployment{}, ErrNothingToRetry
 	}
-	d, err := s.Create(ctx, actor, Input{RequestKey: requestKey, Title: src.Title + "（重试）", Targets: in})
+	var tpl *Template
+	for _, t := range templates {
+		if t.ID == src.TemplateID {
+			tpl = &t
+			break
+		}
+	}
+	d, err := s.Create(ctx, actor, Input{template: tpl, RequestKey: requestKey, Title: src.Title + "（重试）", Targets: in})
 	if err != nil {
 		return Deployment{}, err
 	}
 	if err := s.db.WithContext(ctx).Model(&Deployment{}).Where("id = ?", d.ID).Update("retry_of_id", id).Error; err != nil {
 		return Deployment{}, fmt.Errorf("deploy: link retry: %w", err)
-	}
-	if err := s.Execute(ctx, actor, d.ID, d.Version); err != nil {
-		return Deployment{}, err
 	}
 	return s.load(s.db.WithContext(ctx), d.ID)
 }
@@ -364,7 +377,7 @@ type prepared struct {
 }
 
 // prepare validates scripts and resolves every device for a write.
-func (s *Service) prepare(ctx context.Context, in []TargetInput) ([]prepared, error) {
+func (s *Service) prepare(ctx context.Context, in []TargetInput, tpl *Template) ([]prepared, error) {
 	if len(in) > s.cfg.MaxTargets {
 		return nil, ErrTooLarge.WithMessage(fmt.Sprintf("一次最多下发 %d 台设备", s.cfg.MaxTargets))
 	}
@@ -378,19 +391,22 @@ func (s *Service) prepare(ctx context.Context, in []TargetInput) ([]prepared, er
 		if len(t.Script) > s.cfg.MaxScriptBytes {
 			return nil, ErrTooLarge.WithMessage(fmt.Sprintf("设备 %d 的脚本超过 %d 字节", t.DeviceID, s.cfg.MaxScriptBytes))
 		}
-		script, err := connector.ParseScript(t.Script, "deployment")
-		if err != nil || len(script.Commands) == 0 {
+		script, err := access.ParseScript(t.Script)
+		if err != nil || len(script) == 0 {
 			return nil, ErrScript.WithMessage(fmt.Sprintf("设备 %d 的脚本无效或为空", t.DeviceID))
 		}
 		target, err := s.resolver.Resolve(ctx, t.DeviceID, access.ModeWrite)
 		if err != nil {
 			return nil, fmt.Errorf("deploy: device %d: %w", t.DeviceID, err)
 		}
+		if !tpl.accepts(target.Profile) {
+			return nil, errTemplate
+		}
 		if t.ExpectedProfile != nil && *t.ExpectedProfile != target.Profile {
 			return nil, ErrProfileMismatch
 		}
 		sum := sha256.Sum256([]byte(t.Script))
-		out = append(out, prepared{in: t, target: target, sum: hex.EncodeToString(sum[:]), command: len(script.Commands)})
+		out = append(out, prepared{in: t, target: target, sum: hex.EncodeToString(sum[:]), command: len(script)})
 	}
 	return out, nil
 }
@@ -407,12 +423,12 @@ func (s *Service) load(db *gorm.DB, id int64) (Deployment, error) {
 	return d, nil
 }
 
-func insertTargets(tx *gorm.DB, deploymentID int64, targets []prepared, actor int64, action string) error {
+func insertTargets(tx *gorm.DB, deploymentID int64, targets []prepared, actor int64, action string, managed *ManagedPlan) error {
 	rows := make([]Target, 0, len(targets))
 	for _, p := range targets {
 		d := p.target.Device
 		rows = append(rows, Target{
-			DeploymentID: deploymentID, DeviceID: d.ID, DeviceIP: d.IP, DeviceName: d.Name,
+			Managed: managed, DeploymentID: deploymentID, DeviceID: d.ID, DeviceIP: d.IP, DeviceName: d.Name,
 			DeviceVendor: d.Vendor, DeviceModel: d.Model, Profile: p.target.Profile,
 			Script: p.in.Script, ScriptSHA256: p.sum, CommandCount: p.command, Status: TargetPending,
 		})
@@ -440,11 +456,17 @@ func statusFor(at *time.Time) Status {
 // payloadHash fingerprints the content of a request, independent of its
 // key and version.
 func payloadHash(in Input) string {
+	templateID := ""
+	if in.template != nil {
+		templateID = in.template.ID
+	}
 	b, _ := json.Marshal(struct { //nolint:errchkjson // plain strings, ints and times always encode
 		Title       string
 		ScheduledAt *time.Time
 		Targets     []TargetInput
-	}{in.Title, in.ScheduledAt, in.Targets})
+		Managed     *ManagedPlan
+		TemplateID  string
+	}{in.Title, in.ScheduledAt, in.Targets, in.managed, templateID})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }

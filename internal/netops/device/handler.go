@@ -112,18 +112,13 @@ func (h *Handler) update(c *gin.Context) {
 	httpx.Respond(c, d, err)
 }
 
-type assignGroupRequest struct {
-	IDs     []int64 `json:"ids" binding:"required,min=1,max=1000,dive,gt=0"`
-	GroupID *int64  `json:"groupId"`
-}
-
 func (h *Handler) assignGroup(c *gin.Context) {
-	var req assignGroupRequest
+	var req GroupAssignment
 	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	n, err := h.devices.AssignGroup(c.Request.Context(), auth.Actor(c), req.IDs, req.GroupID)
+	n, err := h.devices.AssignGroup(c.Request.Context(), auth.Actor(c), req)
 	httpx.Respond(c, gin.H{"updated": n}, err)
 }
 
@@ -193,7 +188,8 @@ func (h *Handler) updateGroup(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	httpx.Respond(c, nil, h.groups.Update(c.Request.Context(), auth.Actor(c), id, in))
+	group, err := h.groups.Update(c.Request.Context(), auth.Actor(c), id, in)
+	httpx.Respond(c, group, err)
 }
 
 func (h *Handler) deleteGroup(c *gin.Context) {

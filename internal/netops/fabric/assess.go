@@ -12,9 +12,10 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/gatework/go-netops/assess"
-	vfabric "github.com/gatework/go-vxlan/fabric"
-	"github.com/gatework/go-vxlan/rules"
+	"github.com/gatework/fabric/check"
+	fabricdevice "github.com/gatework/fabric/device"
+	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/netops/assess"
 
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
@@ -22,6 +23,8 @@ import (
 )
 
 // severityOrder sorts findings most severe first.
+const assessmentFormat = "fabric-sdk:"
+
 const severityOrder = "array_position(ARRAY['critical','high','medium','low','info'], severity)"
 
 // FindingFilter selects findings of one assessment, the latest by default.
@@ -53,40 +56,27 @@ type model struct {
 	obs     map[int64]map[string]Observation
 }
 
-// typed returns the go-vxlan device of every member with evidence, in
-// member order, and the member each host belongs to.
-func (m model) typed(s *Service) ([]*vfabric.Device, map[string]int64) {
+// typed returns the switches with observations and their inventory IDs.
+func (m model) typed(s *Service) ([]*fabricdevice.Switch, map[string]int64) {
 	now := s.now()
-	var out []*vfabric.Device
+	var out []*fabricdevice.Switch
 	byHost := map[string]int64{}
+	nameCount := map[string]int{}
 	for _, d := range m.devices {
+		nameCount[d.Name]++
 		byHost[hostOf(d)] = d.ID
+	}
+	for _, d := range m.devices {
+		if d.Name != "" && nameCount[d.Name] == 1 {
+			if _, used := byHost[d.Name]; !used {
+				byHost[d.Name] = d.ID
+			}
+		}
 		if td := typedDevice(d, m.obs[d.ID], m.fabric, now); td != nil {
 			out = append(out, td)
 		}
 	}
 	return out, byHost
-}
-
-// policy declares the fabric's members by role for go-vxlan.
-func (m model) policy() *vfabric.Policy {
-	var ms vfabric.Membership
-	for _, d := range m.devices {
-		switch roleOf(d) {
-		case vfabric.RoleLeaf:
-			ms.Leaves = append(ms.Leaves, hostOf(d))
-		case vfabric.RoleBorder:
-			ms.Borders = append(ms.Borders, hostOf(d))
-		case vfabric.RoleSpine:
-			ms.Spines = append(ms.Spines, hostOf(d))
-		case vfabric.RoleUnassigned:
-		}
-	}
-	p := &vfabric.Policy{Fabrics: map[string]vfabric.Membership{m.fabric.Code: ms}}
-	if p.Validate() != nil {
-		return nil
-	}
-	return p
 }
 
 // Assessments returns one page of a fabric's assessment history.
@@ -150,20 +140,11 @@ func (s *Service) assessFabric(ctx context.Context, fabricID int64, collectionID
 		return err
 	}
 	devices, byHost := m.typed(s)
-	policy := m.policy()
-	vm, err := vfabric.Build(devices, policy)
-	if err != nil {
-		return fmt.Errorf("fabric: build model %d: %w", fabricID, err)
-	}
-	profile, err := s.profiles.Fetch(platformNXOS, "")
-	if err != nil {
-		return fmt.Errorf("fabric: parser profile: %w", err)
-	}
-	assessor, err := rules.NewAssessor(assess.Policy{}, profile)
+	assessor, err := check.NewAssessor(assess.Policy{}, nxos.Profile{})
 	if err != nil {
 		return fmt.Errorf("fabric: assessor: %w", err)
 	}
-	report, err := assessor.Assess(ctx, vm)
+	report, err := assessor.Run(ctx, []*check.Fabric{{Name: m.fabric.Code, Switches: devices}})
 	if err != nil {
 		return fmt.Errorf("fabric: assess %d: %w", fabricID, err)
 	}
@@ -172,7 +153,7 @@ func (s *Service) assessFabric(ctx context.Context, fabricID int64, collectionID
 		return err
 	}
 	a.FabricID, a.CollectionID = fabricID, collectionID
-	a.Complete = a.Complete && policy != nil && len(devices) == len(m.devices)
+	a.Complete = a.Complete && len(devices) == len(m.devices)
 	a.MemberCount, a.ObservedCount = len(m.devices), len(devices)
 	return s.recordAssessment(ctx, a, findings)
 }
@@ -188,7 +169,7 @@ func (s *Service) recordAssessment(ctx context.Context, a Assessment, findings [
 		sum.Write([]byte{0})
 		sum.Write(f.Data)
 	}
-	a.ResultHash = hex.EncodeToString(sum.Sum(nil))
+	a.ResultHash = assessmentFormat + hex.EncodeToString(sum.Sum(nil))
 	now := s.now()
 	latest, err := s.latestAssessment(ctx, a.FabricID)
 	if err != nil {
@@ -220,7 +201,7 @@ func (s *Service) recordAssessment(ctx context.Context, a Assessment, findings [
 
 func (s *Service) latestAssessment(ctx context.Context, fabricID int64) (*Assessment, error) {
 	var a Assessment
-	err := s.db.WithContext(ctx).Where("fabric_id = ?", fabricID).Order("id DESC").Limit(1).Take(&a).Error
+	err := s.db.WithContext(ctx).Where("fabric_id = ? AND result_hash LIKE ?", fabricID, assessmentFormat+"%").Order("id DESC").Take(&a).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil //nolint:nilnil // a fabric that was never assessed has no assessment
 	}
@@ -251,19 +232,19 @@ func (s *Service) loadModel(ctx context.Context, fabricID int64, dims ...string)
 	return model{fabric: f, devices: members, obs: obs}, nil
 }
 
-// summarizeReport flattens a go-vxlan report into an assessment and its
+// summarizeReport flattens a Fabric SDK report into an assessment and its
 // findings. Fabric-scoped findings are attributed to a device when their
 // subject names a member host.
-func summarizeReport(r rules.Report, byHost map[string]int64) (Assessment, []Finding, error) {
-	a := Assessment{Complete: !r.Incomplete, Counts: map[string]int{}}
+func summarizeReport(r check.Report, byHost map[string]int64) (Assessment, []Finding, error) {
+	a := Assessment{Complete: !r.Incomplete(), Counts: map[string]int{}}
 	var findings []Finding
 	skipped := map[string]skippedRule{}
 	add := func(scope string, host string, as assess.Assessment) error {
 		for _, o := range as.Rules {
 			if o.State == assess.RuleSkipped || o.State == assess.RuleFailed {
-				sr := skippedRule{Rule: string(o.Rule), State: string(o.State), Reason: o.Reason}
+				sr := skippedRule{Rule: string(o.Rule), State: string(o.State), Reason: string(o.Reason)}
 				for _, d := range o.Missing {
-					sr.Missing = append(sr.Missing, string(d))
+					sr.Missing = append(sr.Missing, dimensionName(d))
 				}
 				skipped[sr.Rule] = sr
 			}
@@ -278,19 +259,23 @@ func summarizeReport(r rules.Report, byHost map[string]int64) (Assessment, []Fin
 		}
 		return nil
 	}
-	for _, d := range r.Devices {
-		if err := add("device", d.Device.Host, d.Assessment); err != nil {
+	for _, id := range slices.Sorted(maps.Keys(r.Switches)) {
+		if err := add("device", id, r.Switches[id]); err != nil {
 			return Assessment{}, nil, err
 		}
 	}
-	for _, f := range r.Fabrics {
-		if err := add("fabric", "", f.Assessment); err != nil {
+	for _, id := range slices.Sorted(maps.Keys(r.Fabrics)) {
+		if err := add("fabric", "", r.Fabrics[id]); err != nil {
 			return Assessment{}, nil, err
 		}
 	}
 	a.FindingCount = len(findings)
-	if r.Highest.Valid() {
-		a.Highest = r.Highest.String()
+	highest := assess.SeverityUnset
+	for _, f := range r.Findings() {
+		highest = max(highest, f.Severity)
+	}
+	if highest.Valid() {
+		a.Highest = highest.String()
 	}
 	list := make([]skippedRule, 0, len(skipped))
 	for _, id := range slices.Sorted(maps.Keys(skipped)) {
@@ -314,9 +299,10 @@ func findingRow(scope, host string, f assess.Finding, byHost map[string]int64) (
 		Subject: f.Subject.String(), Title: f.Title, Data: body,
 	}
 	if host == "" {
-		for sub := &f.Subject; sub != nil && host == ""; sub = sub.Parent {
+		for _, sub := range slices.Backward(f.Subject.Parts()) {
 			if _, ok := byHost[sub.Key]; ok {
 				host = sub.Key
+				break
 			}
 		}
 	}

@@ -13,9 +13,6 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	"github.com/gatework/go-wireless/collect"
-	"github.com/gatework/go-wireless/parser"
-
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
@@ -84,10 +81,8 @@ func setup(t *testing.T) *fixture {
 	}
 	devices := device.NewService(db)
 	f.svc = NewService(db, f.tasks, devices, fakeConnections{}, Config{})
-	dial := func(access.Target, *parser.Profile) (collect.OpenSession, error) {
-		return func(_ context.Context, run func(collect.Session) error) error {
-			return run(fakeSession{outputs: f.outputs})
-		}, nil
+	dial := func(context.Context, access.Target) (CollectionSession, error) {
+		return fakeSession{outputs: f.outputs}, nil
 	}
 	f.runner = NewRunner(f.svc, fakeResolver{devices: devices}, f.leases, dial, slog.New(slog.DiscardHandler))
 	return f

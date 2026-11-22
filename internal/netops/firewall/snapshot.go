@@ -38,13 +38,17 @@ var listColumns = []string{
 
 // Snapshots returns one page of an instance's snapshots, newest first.
 func (s *Service) Snapshots(ctx context.Context, instanceID int64, q page.Query) (page.Result[Snapshot], error) {
-	if _, err := s.instance(ctx, s.db, instanceID); err != nil {
+	inst, err := s.instance(ctx, s.db, instanceID)
+	if err != nil {
 		return page.Result[Snapshot]{}, err
 	}
 	db := s.db.WithContext(ctx).Model(&Snapshot{}).Select(listColumns).Where("instance_id = ?", instanceID).Order("id DESC")
 	res, err := database.Paginate[Snapshot](db, q)
 	if err != nil {
 		return page.Result[Snapshot]{}, fmt.Errorf("firewall: list snapshots: %w", err)
+	}
+	for i := range res.List {
+		res.List[i].Current = inst.CurrentSnapshotID != nil && *inst.CurrentSnapshotID == res.List[i].ID
 	}
 	return res, nil
 }

@@ -16,6 +16,7 @@ const (
 	PermEdit    = "network:fabric:edit"
 	PermCollect = "network:fabric:collect"
 	PermPreview = "network:fabric:preview"
+	PermApprove = "network:fabric:approve"
 	PermExecute = "network:fabric:execute"
 )
 
@@ -24,7 +25,7 @@ func Permissions() []authz.Permission {
 	return authz.Resource("network", "network:fabric", "Fabric 管理", 7,
 		authz.ActionList, authz.ActionQuery, authz.ActionEdit,
 		authz.Action{Name: "collect", Label: "采集"}, authz.Action{Name: "preview", Label: "变更预览"},
-		authz.Action{Name: "execute", Label: "变更执行"})
+		authz.Action{Name: "approve", Label: "审批变更"}, authz.Action{Name: "execute", Label: "变更执行"})
 }
 
 // Handler serves fabrics.
@@ -49,6 +50,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.GET("/fabrics/endpoints", z.Require(PermQuery), h.endpoints)
 	r.GET("/fabrics/collections/:collectionId", z.Require(PermQuery), h.collection)
 	r.GET("/fabrics/changes/:changeId", z.Require(PermQuery), h.change)
+	r.PUT("/fabrics/changes/:changeId/approval", z.Require(PermApprove), h.approve)
 	r.POST("/fabrics/changes/:changeId/execute", z.Require(PermExecute), h.execute)
 	r.POST("/fabrics/changes/:changeId/cancel", z.Require(PermExecute), h.cancel)
 	r.GET("/fabrics/:id", z.Require(PermQuery), h.get)

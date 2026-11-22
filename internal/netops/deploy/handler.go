@@ -16,6 +16,8 @@ const (
 	PermEdit    = "network:deploy:edit"
 	PermExecute = "network:deploy:execute"
 	PermCancel  = "network:deploy:cancel"
+	PermScript  = "network:deploy:script"
+	PermApprove = "network:deploy:approve"
 	PermRetry   = "network:deploy:retry"
 )
 
@@ -24,7 +26,7 @@ func Permissions() []authz.Permission {
 	return authz.Resource("network", "network:deploy", "配置下发", 5,
 		authz.ActionList, authz.ActionQuery, authz.ActionCreate, authz.ActionEdit,
 		authz.Action{Name: "execute", Label: "执行"}, authz.Action{Name: "cancel", Label: "取消"},
-		authz.Action{Name: "retry", Label: "重试"})
+		authz.Action{Name: "retry", Label: "重试"}, authz.Action{Name: "approve", Label: "审批变更窗口"}, authz.Action{Name: "script", Label: "编写原始脚本"})
 }
 
 // Handler serves deployments.
@@ -39,11 +41,14 @@ func NewHandler(svc *Service) *Handler {
 
 // Register mounts the deploy routes.
 func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
+	r.GET("/deployments/templates", z.Require(PermCreate), func(c *gin.Context) { httpx.OK(c, templates) })
+	r.POST("/deployments/from-template", z.Require(PermCreate), h.fromTemplate)
 	r.GET("/deployments/options", z.Require(PermList), h.options)
 	r.GET("/deployments", z.Require(PermList), h.list)
-	r.POST("/deployments", z.Require(PermCreate), h.create)
+	r.POST("/deployments", z.Require(PermCreate), z.Require(PermScript), h.create)
 	r.GET("/deployments/:id", z.Require(PermQuery), h.get)
-	r.PUT("/deployments/:id", z.Require(PermEdit), h.update)
+	r.PUT("/deployments/:id", z.Require(PermEdit), z.Require(PermScript), h.update)
+	r.PUT("/deployments/:id/approval", z.Require(PermApprove), h.approve)
 	r.POST("/deployments/:id/execute", z.Require(PermExecute), h.execute)
 	r.POST("/deployments/:id/cancel", z.Require(PermCancel), h.cancel)
 	r.POST("/deployments/:id/retry", z.Require(PermRetry), h.retry)

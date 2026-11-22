@@ -31,7 +31,7 @@ func TestModels_MatchSchema(t *testing.T) {
 			have[c.Name()] = true
 		}
 		for _, f := range stmt.Fields {
-			if f.DBName != "" && !have[f.DBName] {
+			if !f.IgnoreMigration && f.DBName != "" && !have[f.DBName] {
 				t.Errorf("%T: column %s.%s does not exist", m, stmt.Table, f.DBName)
 			}
 		}

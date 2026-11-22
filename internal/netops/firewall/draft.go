@@ -4,17 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/firemon/flow"
-	"github.com/gatework/firemon/operations"
-	"github.com/gatework/firemon/plan"
-	"github.com/gatework/firemon/policy"
+	"github.com/gatework/firemon/design"
+	"github.com/gatework/firemon/query"
+	"github.com/gatework/firemon/traffic"
+	"github.com/gatework/firemon/vendors/hillstone"
+	"github.com/gatework/firemon/vendors/paloalto"
 
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -54,6 +57,7 @@ type DraftResult struct {
 
 // DraftDevice is the change proposed for one firewall.
 type DraftDevice struct {
+	Revision     string       `json:"revision"`
 	InstanceID   int64        `json:"instanceId"`
 	InstanceName string       `json:"instanceName"`
 	SnapshotID   int64        `json:"snapshotId"`
@@ -74,10 +78,11 @@ type DraftGap struct {
 
 // DraftPlan is a proven, renderable change. Commands are for review only.
 type DraftPlan struct {
-	Verified bool       `json:"verified"`
-	Proof    plan.Proof `json:"proof"`
-	Cost     plan.Cost  `json:"cost"`
-	Commands []string   `json:"commands"`
+	Rollback []string `json:"rollback"`
+	Verified bool     `json:"verified"`
+	Proof    Proof    `json:"proof"`
+	Cost     Cost     `json:"cost"`
+	Commands []string `json:"commands"`
 }
 
 // ChangeView is one structural change of a plan.
@@ -96,8 +101,20 @@ type DraftIssue struct {
 	RowKey string `json:"rowKey"`
 }
 
-var changeKinds = map[plan.ChangeKind]string{
-	plan.AppendMembers: "append_members", plan.CreateRule: "create_rule", plan.RemoveRule: "remove_rule",
+// Proof binds target and outside-intent verification to the archived and simulated configurations.
+type Proof struct {
+	BaseDigest       string `json:"baseDigest"`
+	ResultDigest     string `json:"resultDigest"`
+	TargetSatisfied  bool   `json:"targetSatisfied"`
+	OutsidePreserved bool   `json:"outsidePreserved"`
+	NATUnchanged     bool   `json:"natUnchanged"`
+}
+
+// Cost counts the rule and object changes in a verified plan.
+type Cost struct {
+	NewRules      int `json:"newRules"`
+	ModifiedRules int `json:"modifiedRules"`
+	NewObjects    int `json:"newObjects"`
 }
 
 // CreateDraft queues the design of a draft from one of the actor's
@@ -239,116 +256,259 @@ func (r *Runner) design(ctx context.Context, id int64) (map[string]any, error) {
 	if err := r.svc.db.WithContext(ctx).Take(&a, d.AnalysisID).Error; err != nil {
 		return nil, notFound(err, ErrAnalysisNotFound, "load analysis")
 	}
-	var inputs []designInput
-	if len(a.DesignInputs) > 0 {
-		if err := json.Unmarshal(a.DesignInputs, &inputs); err != nil {
-			return nil, fmt.Errorf("firewall: decode design inputs: %w", err)
-		}
+	// A re-design derives gaps from the same version of the saved request
+	// against today's immutable snapshots, never from a stale path.
+	req, err := r.svc.request(ctx, r.svc.db, a.CreatedBy, a.RequestID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Version != a.RequestVersion {
+		return nil, ErrConflict
+	}
+	rows, err := decodeRows(req.Rows)
+	if err != nil {
+		return nil, err
 	}
 	if len(d.RowKeys) > 0 {
-		inputs = slices.DeleteFunc(inputs, func(in designInput) bool { return !slices.Contains(d.RowKeys, in.RowKey) })
+		rows = slices.DeleteFunc(rows, func(r Row) bool { return !slices.Contains(d.RowKeys, r.Key) })
 	}
-	if len(inputs) > maxBatchRows {
-		return nil, ErrRows.WithMessage(fmt.Sprintf("一次最多设计 %d 处缺口，请选择部分行", maxBatchRows))
+	if len(rows) == 0 {
+		return nil, ErrRows
 	}
 	inv, err := r.inventory(ctx, a.DomainID)
 	if err != nil {
 		return nil, err
 	}
+	results, gaps, err := evaluateRows(ctx, rows, inv)
+	if err != nil {
+		return nil, err
+	}
+	if len(gaps) > maxBatchRows {
+		return nil, ErrRows
+	}
+	result, err := designRows(ctx, results, gaps, inv, r.svc.now())
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"basis": mustJSON(inv.snapshotBasis()), "result": mustJSON(result)}, nil
+}
+
+func designRows(ctx context.Context, rows []RowResult, gaps []designInput, inv *inventory, at time.Time) (DraftResult, error) {
 	result := DraftResult{Devices: []DraftDevice{}, Issues: []DraftIssue{}, Verified: true}
-	if len(inputs) > 0 {
-		designer, err := operations.NewBatchDesigner(operations.BatchDesignerOptions{Store: inv})
-		if err != nil {
-			return nil, fmt.Errorf("firewall: designer: %w", err)
+	for _, r := range rows {
+		if r.Verdict == VerdictUnknown || r.Verdict == VerdictInvalid || r.Verdict == VerdictUnlocated || len(r.Issues) > 0 {
+			result.Verified = false
+			result.Issues = append(result.Issues, DraftIssue{RowKey: r.Key, Stage: "design", Code: "request_not_proven"})
 		}
-		requests, err := designRequests(inputs)
-		if err != nil {
-			return nil, err
-		}
-		report, err := designer.Design(ctx, operations.BatchRequest{Requests: requests})
-		if err != nil {
-			return nil, fmt.Errorf("firewall: design: %w", err)
-		}
-		result = draftResult(inputs, report, inv)
 	}
-	return map[string]any{"basis": mustJSON(inv.basis), "result": mustJSON(result)}, nil
-}
-
-// designRequests asks for each gap in its policy view. The revision is
-// left open so a redesign uses the current snapshot; flows it already
-// permits come back covered.
-func designRequests(inputs []designInput) ([]operations.AccessRequest, error) {
-	limit := policy.Limits{}.WithDefaults().MaxRegions
-	out := make([]operations.AccessRequest, 0, len(inputs))
-	for _, in := range inputs {
-		traffic, err := flow.NewTraffic(limit, in.Regions...)
-		if err != nil {
-			return nil, fmt.Errorf("firewall: design traffic: %w", err)
+	for _, cluster := range inv.native.Clusters() {
+		if err := ctx.Err(); err != nil {
+			return result, err
 		}
-		out = append(out, operations.AccessRequest{
-			ID: in.RowKey, Traffic: traffic,
-			Targets: []operations.AccessTarget{{Device: in.Device, Request: policy.Request{
-				Scope: in.Scope, RuleSet: in.RuleSet, FromZone: fm.ID(in.FromZone), ToZone: fm.ID(in.ToZone),
-			}}},
-		})
-	}
-	return out, nil
-}
-
-func draftResult(inputs []designInput, report operations.BatchReport, inv *inventory) DraftResult {
-	out := DraftResult{Devices: []DraftDevice{}, Issues: []DraftIssue{}, Verified: true}
-	for _, dp := range report.Devices {
-		id := instanceOf(dp.Device)
-		dev := DraftDevice{InstanceID: id, InstanceName: inv.names[id], SnapshotID: inv.basis[id], Inputs: []DraftGap{}, Changes: []ChangeView{}}
-		for _, src := range dp.Sources {
-			in := inputs[src.Input]
-			disposition := string(plan.BatchPending)
-			if src.Index < len(dp.Batch.Inputs) {
-				disposition = string(dp.Batch.Inputs[src.Index].Disposition)
-			}
-			if disposition != string(plan.BatchAccepted) && disposition != string(plan.BatchCovered) {
-				out.Verified = false
-			}
-			dev.Inputs = append(dev.Inputs, DraftGap{
-				RowKey: in.RowKey, FromZone: in.FromZone, ToZone: in.ToZone, Traffic: formatTraffic(in.Regions), Disposition: disposition,
-			})
-		}
-		if p := dp.Batch.Plan; p != nil {
-			proof := p.Proof()
-			verified := proof.TargetSatisfied && proof.OutsidePreserved && proof.NATUnchanged
-			out.Verified = out.Verified && verified
-			dev.Plan = &DraftPlan{Verified: verified, Proof: proof, Cost: p.Cost(), Commands: p.Commands()}
-			for _, c := range p.Changes() {
-				dev.Changes = append(dev.Changes, changeView(c))
+		id := instanceOf(inv.native.Primary(cluster))
+		var inputs []designInput
+		for _, g := range gaps {
+			if g.InstanceID == id {
+				inputs = append(inputs, g)
 			}
 		}
-		out.Devices = append(out.Devices, dev)
-	}
-	for _, is := range report.Issues {
-		out.Verified = false
-		key := ""
-		if is.Input >= 0 && is.Input < len(inputs) {
-			key = inputs[is.Input].RowKey
+		if len(inputs) == 0 {
+			continue
 		}
-		issue := Issue{
-			InstanceID: instanceOf(is.Device), Stage: is.Stage, Code: is.Code, Message: is.Message,
-			Traffic: formatTraffic(is.Traffic.Regions()),
+		base := inv.native.Firewall(cluster)
+		dev := DraftDevice{InstanceID: id, InstanceName: inv.names[id], SnapshotID: inv.basis[id], Revision: inv.revisions[id], Inputs: []DraftGap{}, Changes: []ChangeView{}}
+		err := planGaps(ctx, &dev, base, inputs, at)
+		if err != nil {
+			if ctx.Err() != nil {
+				return result, ctx.Err()
+			}
+			result.Verified = false
+			result.Issues = append(result.Issues, DraftIssue{InstanceID: id, Stage: "design", Code: "plan_unverified"})
 		}
-		out.Issues = append(out.Issues, DraftIssue{Issue: issue, RowKey: key})
+		result.Devices = append(result.Devices, dev)
 	}
-	return out
+	return result, nil
+}
+func planGaps(ctx context.Context, dev *DraftDevice, base *fm.Firewall, gaps []designInput, at time.Time) error {
+	current := base
+	opts := design.Options{Now: func() time.Time { return at }, Capabilities: hillstone.Capabilities()}
+	if base.Vendor() == fm.VendorPaloAlto {
+		opts.Naming = paloalto.Naming()
+		opts.Capabilities = paloalto.Capabilities()
+	}
+	var plans []*design.Plan
+	var intents []design.Intent
+	for _, g := range gaps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		in, gap, err := parseDesignGap(g)
+		if err != nil {
+			return err
+		}
+		intents = append(intents, in)
+		p, err := design.New(current, opts).Plan(in)
+		if err != nil {
+			return err
+		}
+		if p.Status == design.StatusNoChange {
+			gap.Disposition = "covered"
+			dev.Inputs = append(dev.Inputs, gap)
+			continue
+		}
+		if !p.Verified || p.Status != design.StatusChange {
+			dev.Inputs = append(dev.Inputs, gap)
+			return fmt.Errorf("firewall: unverified plan: %s", p.Status)
+		}
+		cfg := current.Config()
+		if err := design.Apply(cfg, p.Changes); err != nil {
+			return err
+		}
+		current, err = fm.Compile(cfg)
+		if err != nil {
+			return err
+		}
+		plans = append(plans, p)
+		gap.Disposition = "accepted"
+		dev.Inputs = append(dev.Inputs, gap)
+	}
+	if len(plans) == 0 {
+		return nil
+	}
+	merged := design.Merge(plans...)
+	if err := verifyMergedPlan(base, current, merged, intents, at); err != nil {
+		return err
+	}
+	script, err := renderPlan(base.Vendor(), merged)
+	if err != nil {
+		return err
+	}
+	plan := DraftPlan{Verified: true, Commands: script.Commands, Rollback: script.Rollback, Proof: Proof{base.Fingerprint(), current.Fingerprint(), true, true, true}}
+	return describePlan(dev, merged, plan)
 }
 
-func changeView(c plan.Change) ChangeView {
-	v := ChangeView{Kind: changeKinds[c.Kind], Rule: string(c.Rule), Sources: []string{}, Destinations: []string{}, Services: []string{}}
-	for _, r := range c.Sources {
-		v.Sources = append(v.Sources, string(r.ID))
+func renderPlan(vendor fm.Vendor, plan *design.Plan) (design.Script, error) {
+	switch vendor {
+	case fm.VendorHillstone:
+		return (hillstone.Renderer{}).Render(plan)
+	case fm.VendorPaloAlto:
+		return (paloalto.Renderer{}).Render(plan)
+	case fm.VendorUnset:
+		return design.Script{}, ErrVendor
+	default:
+		return design.Script{}, ErrVendor
 	}
-	for _, r := range c.Destinations {
-		v.Destinations = append(v.Destinations, string(r.ID))
+}
+
+func parseDesignGap(g designInput) (design.Intent, DraftGap, error) {
+	src, err := traffic.ParseAddressSet(g.Source)
+	if err != nil {
+		return design.Intent{}, DraftGap{}, err
 	}
-	for _, r := range c.Services {
-		v.Services = append(v.Services, string(r.ID))
+	dst, err := traffic.ParseAddressSet(g.Destination)
+	if err != nil {
+		return design.Intent{}, DraftGap{}, err
 	}
-	return v
+	svc, err := traffic.ParseServiceSet(g.Service)
+	if err != nil {
+		return design.Intent{}, DraftGap{}, err
+	}
+	in := design.Intent{Src: src, Dst: dst, Service: svc, FromZone: g.FromZone, ToZone: g.ToZone}
+	gap := DraftGap{RowKey: g.RowKey, FromZone: g.FromZone, ToZone: g.ToZone, Traffic: []string{(traffic.Space{Src: src, Dst: dst, Service: svc}).String()}, Disposition: "rejected"}
+	return in, gap, nil
+}
+
+func verifyMergedPlan(base, current *fm.Firewall, merged *design.Plan, intents []design.Intent, at time.Time) error {
+	// Each plan proved its own narrow change against the preceding simulated
+	// configuration. Replay the merged changes on the archived baseline and
+	// requery every gap to verify that later edits preserved earlier permits.
+	replay := base.Config()
+	if err := design.Apply(replay, merged.Changes); err != nil {
+		return err
+	}
+	final, err := fm.Compile(replay)
+	if err != nil {
+		return err
+	}
+	if final.Fingerprint() != current.Fingerprint() {
+		return fmt.Errorf("firewall: combined plan replay differs")
+	}
+	for _, mode := range []query.ScheduleMode{query.ScheduleAt, query.ScheduleNeverActive, query.ScheduleAlwaysActive} {
+		engine := query.New(final, query.Options{Now: func() time.Time { return at }, Schedules: mode})
+		for _, in := range intents {
+			r, err := engine.Query(query.Request{Src: in.Src, Dst: in.Dst, Service: in.Service, FromZone: in.FromZone, ToZone: in.ToZone, At: at})
+			if err != nil || r.Verdict != query.VerdictAllowed || r.Incomplete || r.ZonesNeeded || !r.Unrouted.IsEmpty() {
+				return fmt.Errorf("firewall: combined access verification failed")
+			}
+		}
+	}
+	if !sameNAT(base, current) {
+		return fmt.Errorf("firewall: NAT changed")
+	}
+	return nil
+}
+
+func describePlan(dev *DraftDevice, merged *design.Plan, plan DraftPlan) error {
+	for _, c := range merged.Changes {
+		v := ChangeView{Sources: []string{}, Destinations: []string{}, Services: []string{}}
+		switch ch := c.(type) {
+		case design.AddRule:
+			v.Kind, v.Rule = "create_rule", ch.Rule.ID
+			for _, a := range ch.Rule.Source {
+				v.Sources = append(v.Sources, a.String())
+			}
+			for _, a := range ch.Rule.Destination {
+				v.Destinations = append(v.Destinations, a.String())
+			}
+			v.Services = append(v.Services, ch.Rule.Services...)
+			plan.Cost.NewRules++
+		case design.ExtendRule:
+			v.Kind, v.Rule = "append_members", ch.RuleID
+			switch ch.Field.String() {
+			case "source":
+				v.Sources = ch.Names
+			case "destination":
+				v.Destinations = ch.Names
+			case "service":
+				v.Services = ch.Names
+			}
+			plan.Cost.ModifiedRules++
+		case design.AddAddress, design.AddService, design.AddAddressGroup, design.AddServiceGroup:
+			v.Kind = "create_object"
+			v.Rule = c.String()
+			plan.Cost.NewObjects++
+		default:
+			return fmt.Errorf("firewall: unrecognized access plan change %T", c)
+		}
+		dev.Changes = append(dev.Changes, v)
+	}
+	dev.Plan = &plan
+	return nil
+}
+
+// sameNAT compares declarations, effective match and translation sets. A
+// change to an address object used by NAT would otherwise be invisible.
+func sameNAT(a, b *fm.Firewall) bool {
+	ar, br := a.NATRules(), b.NATRules()
+	as, bs := a.StaticNATs(), b.StaticNATs()
+	if len(ar) != len(br) || len(as) != len(bs) {
+		return false
+	}
+	for i, r := range ar {
+		o := br[i]
+		if !reflect.DeepEqual(r.Spec(), o.Spec()) || !r.Match().Equal(o.Match()) || !r.Bound().Equal(o.Bound()) || !slices.Equal(r.Issues(), o.Issues()) {
+			return false
+		}
+		for _, side := range []fm.NATKind{fm.NATKindSource, fm.NATKindDestination} {
+			if !r.Translated(side).Equal(o.Translated(side)) {
+				return false
+			}
+		}
+	}
+	for i, r := range as {
+		if o := bs[i]; !reflect.DeepEqual(r.Spec(), o.Spec()) || !r.Real().Equal(o.Real()) || !r.Mapped().Equal(o.Mapped()) || !slices.Equal(r.Issues(), o.Issues()) {
+			return false
+		}
+	}
+	return true
 }

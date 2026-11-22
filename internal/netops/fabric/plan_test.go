@@ -2,6 +2,7 @@ package fabric
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"regexp"
 	"testing"
@@ -9,31 +10,32 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	vxlan "github.com/gatework/go-vxlan"
-	vchange "github.com/gatework/go-vxlan/change"
-	vfabric "github.com/gatework/go-vxlan/fabric"
-	"github.com/gatework/go-vxlan/vendors/nxos"
+	sdk "github.com/gatework/fabric"
+	fabricdevice "github.com/gatework/fabric/device"
+	fabricplan "github.com/gatework/fabric/plan"
+	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
 
-// parsed returns the configuration record of text after the JSON round
-// trip that storage applies, and its typed model.
-func parsed(t *testing.T, text string) (vxlan.Record, *vfabric.Configuration) {
+// parsed returns the configuration after the JSON round trip used by storage.
+func parsed(t *testing.T, text string) *fabricdevice.Config {
 	t.Helper()
-	o := nxos.ParseConfig(text, true)
-	if o.Status != "complete" || len(o.Records) != 1 {
-		t.Fatalf("ParseConfig() status %s with %d records", o.Status, len(o.Records))
-	}
-	raw, err := json.Marshal(o.Records[0])
+	cfg, err := nxos.ParseConfig(t.Context(), text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, cfg, err := decodeConfiguration(raw)
+	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rec, cfg
+	cfg = nil
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }
 
 func TestMatch(t *testing.T) {
@@ -97,9 +99,9 @@ func TestParseEndpoint(t *testing.T) {
 
 func TestTargetChange(t *testing.T) {
 	t.Parallel()
-	_, src := parsed(t, LeafConfig("LEAF-A", "10.10.0.1/24", true))
-	gateway := ChangeSpec{SourceDeviceID: 1, Kind: string(vchange.KindSVIGateway), VNI: 10010}
-	mapping := ChangeSpec{SourceDeviceID: 1, Kind: string(vchange.KindVLANVNI), VNI: 10010}
+	src := parsed(t, LeafConfig("LEAF-A", "10.10.0.1/24", true))
+	gateway := ChangeSpec{SourceDeviceID: 1, Kind: kindSVIGateway, VNI: 10010}
+	mapping := ChangeSpec{SourceDeviceID: 1, Kind: kindVLANVNI, VNI: 10010}
 	tests := []struct {
 		name   string
 		spec   ChangeSpec
@@ -112,25 +114,20 @@ func TestTargetChange(t *testing.T) {
 		{"vlan not mapped", gateway, LeafConfig("LEAF-B", "", false), "vlan_mapping_missing"},
 		{"mapping missing", mapping, LeafConfig("LEAF-B", "10.10.0.1/24", false), groupReady},
 		{"mapping present", mapping, LeafConfig("LEAF-B", "10.10.0.1/24", true), groupUnchanged},
+		{"ACL cannot be verified", ChangeSpec{Kind: kindSVIACL, Direction: "out", VNI: 10010}, LeafConfig("LEAF-B", "", true), "acl_verification_unsupported"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			values, err := deriveSource(src, tt.spec)
+			values, err := deriveSource(src, sdk.VNI(tt.spec.VNI))
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, cfg := parsed(t, tt.target)
-			c, vlan, reason := targetChange(cfg, tt.spec, values)
-			got := reason
-			switch {
-			case c == nil:
-			case c.Satisfied(cfg) == nil:
-				got = groupUnchanged
-			case c.Validate() == nil && c.Eligible(cfg) == nil:
-				got = groupReady
-			default:
-				got = ineligibleReason(cfg, tt.spec, values, vlan)
+			cfg := parsed(t, tt.target)
+			target := targetChange(cfg, tt.spec, values)
+			got := target.group
+			if got == groupBlocked {
+				got = target.reason
 			}
 			if got != tt.want {
 				t.Fatalf("classification = %q, want %q", got, tt.want)
@@ -141,34 +138,36 @@ func TestTargetChange(t *testing.T) {
 
 func TestBindPlan_BindsFingerprint(t *testing.T) {
 	t.Parallel()
-	before, cfg := parsed(t, LeafConfig("LEAF-B", "", true))
-	c := vchange.SVIGateway{VLAN: 10, VNI: 10010, VRF: "tenant", Address: "10.10.0.1/24"}
-	if err := c.Eligible(cfg); err != nil {
-		t.Fatal(err)
-	}
-	p, err := bindPlan(device.Device{ID: 7, IP: "10.0.0.7", Name: "LEAF-B"}, platformNXOS, 10, before, c)
+	before := parsed(t, LeafConfig("LEAF-B", "", true))
+	spec := ChangeSpec{Kind: kindSVIGateway, VNI: 10010}
+	target := targetChange(before, spec, source{vrf: "tenant", address: netip.MustParsePrefix("10.10.0.1/24")})
+	p, err := bindPlan(device.Device{ID: 7, IP: "10.0.0.7", Name: "LEAF-B"}, platformNXOS, int(target.vlan), before, target.ops, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"configure terminal", "interface Vlan10", "  ip address 10.10.0.1/24", "end"}
+	want := []string{"configure terminal", "interface Vlan10", "ip address 10.10.0.1/24", "end"}
 	if diff := cmp.Diff(want, p.commands); diff != "" {
 		t.Fatalf("commands (-want +got):\n%s", diff)
 	}
-	plan, err := vchange.NewExecutionPlan(p.plan, planItem)
+	plan, err := decodePlan(ChangeTarget{Plan: string(p.plan), PlanSHA256: p.planSHA256, ExpectedFingerprint: p.fingerprint, Commands: p.commands, Rollback: p.rollback})
 	if err != nil {
 		t.Fatal(err)
 	}
-	live := nxos.ParseConfig(LeafConfig("LEAF-B", "", true), true).Records[0]
-	if err := plan.CheckBefore(live); err != nil {
-		t.Fatalf("CheckBefore(unchanged live configuration) = %v", err)
+	live := parsed(t, LeafConfig("LEAF-B", "", true))
+	if ready, err := plan.Precheck(live); err != nil || ready != change.Ready {
+		t.Fatalf("Precheck(unchanged live configuration) = %v, %v", ready, err)
 	}
-	drifted := nxos.ParseConfig(LeafConfig("LEAF-B2", "", true), true).Records[0]
-	if err := plan.CheckBefore(drifted); err == nil {
-		t.Fatal("CheckBefore accepted a drifted configuration")
+	drifted := parsed(t, LeafConfig("LEAF-B2", "", true))
+	if _, err := plan.Precheck(drifted); !errors.Is(err, change.ErrDrifted) {
+		t.Fatalf("Precheck(drifted) = %v", err)
 	}
-	after := nxos.ParseConfig(LeafConfig("LEAF-B", "10.10.0.1/24", true), true).Records[0]
-	if _, err := plan.CheckAfter(live, after); err != nil {
-		t.Fatalf("CheckAfter(applied) = %v", err)
+	expected, err := simulatedPlan(plan, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := parsed(t, LeafConfig("LEAF-B", "10.10.0.1/24", true))
+	if err := fabricplan.Untouched(expected, after, nil); err != nil {
+		t.Fatalf("verify applied configuration = %v", err)
 	}
 }
 
@@ -181,10 +180,11 @@ func TestEffectiveStatus(t *testing.T) {
 		obs  Observation
 		want string
 	}{
-		{"fresh", Observation{Dimension: "nve_peers", Status: "complete", AttemptStatus: "complete", ObservedAt: now.Add(-9 * time.Minute)}, "complete"},
-		{"stale runtime", Observation{Dimension: "nve_peers", Status: "complete", AttemptStatus: "complete", ObservedAt: now.Add(-11 * time.Minute)}, "partial"},
-		{"configuration interval", Observation{Dimension: "configuration", Status: "complete", AttemptStatus: "complete", ObservedAt: now.Add(-50 * time.Minute)}, "complete"},
-		{"last attempt failed", Observation{Dimension: "vpc", Status: "complete", AttemptStatus: "failed", ObservedAt: now}, "partial"},
+		{"fresh", Observation{Dimension: "nve_peers", Status: "complete", AttemptStatus: "complete", Data: json.RawMessage(`{"format":1}`), ObservedAt: now.Add(-9 * time.Minute)}, "complete"},
+		{"stale runtime", Observation{Dimension: "nve_peers", Status: "complete", AttemptStatus: "complete", Data: json.RawMessage(`{"format":1}`), ObservedAt: now.Add(-11 * time.Minute)}, "partial"},
+		{"configuration interval", Observation{Dimension: "configuration", Status: "complete", AttemptStatus: "complete", Data: json.RawMessage(`{"format":1}`), ObservedAt: now.Add(-50 * time.Minute)}, "complete"},
+		{"last attempt failed", Observation{Dimension: "vpc", Status: "complete", AttemptStatus: "failed", Data: json.RawMessage(`{"format":1}`), ObservedAt: now}, "partial"},
+		{"legacy facts", Observation{Dimension: "configuration", Status: "complete", AttemptStatus: "complete", Data: json.RawMessage(`{"records":[]}`), ObservedAt: now}, "not_requested"},
 		{"failed stays failed", Observation{Dimension: "vpc", Status: "failed", AttemptStatus: "failed", ObservedAt: now}, "failed"},
 	}
 	for _, tt := range tests {
@@ -199,19 +199,17 @@ func TestEffectiveStatus(t *testing.T) {
 
 func TestSnapshotOutcome(t *testing.T) {
 	t.Parallel()
-	dims := []string{"configuration", "vpc"}
-	obs := func(statuses ...string) vxlan.Snapshot {
-		s := vxlan.Snapshot{Dimensions: map[string]vxlan.Observation{
-			"collection": {Status: "partial", Issues: []vxlan.Record{{"code": "timeout"}}},
-		}}
+	dims := []evidence.Dimension{fabricdevice.DimConfig, fabricdevice.DimVPC}
+	obs := func(statuses ...evidence.Status) observationsByDimension {
+		s := make(observationsByDimension, len(dims))
 		for i, st := range statuses {
-			s.Dimensions[dims[i]] = vxlan.Observation{Status: st}
+			s[dims[i]] = collectedDimension{status: st, issues: []evidence.Issue{{Code: "timeout"}}}
 		}
 		return s
 	}
 	tests := []struct {
 		name     string
-		snap     vxlan.Snapshot
+		snap     observationsByDimension
 		want     TargetStatus
 		wantCode string
 	}{

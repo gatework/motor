@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	vfabric "github.com/gatework/go-vxlan/fabric"
+	sdk "github.com/gatework/fabric"
 
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
@@ -19,10 +19,10 @@ import (
 )
 
 // Inventory roles that make a device a fabric candidate.
-var fabricRoles = map[string]vfabric.Role{
-	"leaf_switch":   vfabric.RoleLeaf,
-	"border_switch": vfabric.RoleBorder,
-	"spine_switch":  vfabric.RoleSpine,
+var fabricRoles = map[string]sdk.Role{
+	"leaf_switch":   sdk.RoleLeaf,
+	"border_switch": sdk.RoleBorder,
+	"spine_switch":  sdk.RoleSpine,
 }
 
 // RuleInput is one membership rule.
@@ -446,14 +446,14 @@ func ruleInputs(rules []Rule) []RuleInput {
 
 // roleOf maps the inventory classification to a fabric role; any other
 // device is unassigned.
-func roleOf(d device.Device) vfabric.Role {
+func roleOf(d device.Device) sdk.Role {
 	return fabricRoles[d.Role]
 }
 
 // roleName is the fabric role as the API shows it: leaf, border, spine or
 // other.
 func roleName(d device.Device) string {
-	if r := roleOf(d); r != vfabric.RoleUnassigned {
+	if r := roleOf(d); r != sdk.RoleUnset {
 		return string(r)
 	}
 	return "other"

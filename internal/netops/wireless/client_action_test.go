@@ -1,0 +1,80 @@
+package wireless
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/wireless/action"
+)
+
+type actionConnection struct{ access.Connection }
+
+func (c actionConnection) Effective(context.Context, int64) (access.Connection, error) {
+	return c.Connection, nil
+}
+
+func TestRestoreReviewedClient(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.svc.connections = actionConnection{access.Connection{Profile: "h3c_wireless", Version: 3, WriteReady: true}}
+	c := Client{ControllerID: f.wlc.ID, MAC: "02:00:5e:10:00:01", ObservedAt: time.Now(), Details: Details{}}
+	if err := f.db.Create(&c).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []action.Kind{action.KindKick, action.KindBlock} {
+		review, err := f.svc.PlanAction(t.Context(), c.ID, kind)
+		if err != nil || review.Mode != "manualReview" || len(review.Commands) != 0 {
+			t.Fatalf("review(%s) = %+v, %v", kind, review, err)
+		}
+	}
+	p, err := f.svc.PlanAction(t.Context(), c.ID, action.KindUnblock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Commands) == 0 || p.Readback == "" || !p.Matches(p.ActionSubject) {
+		t.Fatalf("restoration plan = %+v", p)
+	}
+	const header = "MAC address      Duration\n"
+	body := header + "0200-5e10-0001  permanent\n"
+	read := func(_ context.Context, cmd string) (string, error) {
+		if cmd != p.Readback {
+			t.Fatalf("read %q", cmd)
+		}
+		return body, nil
+	}
+	done, verify, err := p.CheckBefore(t.Context(), read)
+	if err != nil || done || verify == nil {
+		t.Fatalf("check = %v, %v", done, err)
+	}
+	if err := verify(t.Context()); err == nil {
+		t.Fatal("still-listed station verified")
+	}
+	body = "unexpected reply"
+	if err := verify(t.Context()); err == nil {
+		t.Fatal("unrecognized reply verified")
+	}
+	body = header
+	if err := verify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if done, _, err := p.CheckBefore(t.Context(), read); !done || err != nil {
+		t.Fatalf("already restored = %v, %v", done, err)
+	}
+	original := p.ActionSubject
+	if err := f.db.Model(&c).Update("observed_at", c.ObservedAt.Add(time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	p, err = f.svc.PlanAction(t.Context(), c.ID, action.KindUnblock)
+	if err != nil || p.Matches(original) {
+		t.Fatalf("different observation matched: %v", err)
+	}
+	if err := f.db.Model(&c).Update("observed_at", c.ObservedAt.Add(-48*time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.PlanAction(t.Context(), c.ID, action.KindUnblock); !errors.Is(err, ErrActionStale) {
+		t.Fatalf("stale evidence = %v", err)
+	}
+}

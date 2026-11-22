@@ -1,9 +1,10 @@
 package firewall
 
 import (
-	"github.com/gatework/firemon/flow"
-	"github.com/gatework/firemon/operations"
-	"github.com/gatework/firemon/policy"
+	"context"
+
+	"github.com/gatework/firemon/query"
+	"github.com/gatework/firemon/traffic"
 )
 
 // Verdicts of an outcome or a row.
@@ -103,171 +104,222 @@ type Summary struct {
 // designInput is one in-scope policy view whose traffic is not yet fully
 // permitted, kept so a draft can be designed for it.
 type designInput struct {
-	RowKey   string               `json:"rowKey"`
-	Device   string               `json:"device"`
-	Revision string               `json:"revision"`
-	Scope    string               `json:"scope"`
-	RuleSet  string               `json:"ruleSet"`
-	FromZone string               `json:"fromZone"`
-	ToZone   string               `json:"toZone"`
-	Regions  []flow.TrafficRegion `json:"regions"`
+	RowKey      string `json:"rowKey"`
+	InstanceID  int64  `json:"instanceId"`
+	SnapshotID  int64  `json:"snapshotId"`
+	FromZone    string `json:"fromZone"`
+	ToZone      string `json:"toZone"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Service     string `json:"service"`
 }
 
-// condense turns firemon's report for rows into motor's result and the
-// design inputs of its gaps.
-func condense(rows []Row, report operations.BatchReport, inv *inventory) ([]RowResult, []designInput) {
+func evaluateRows(ctx context.Context, rows []Row, i *inventory) ([]RowResult, []designInput, error) {
 	out := make([]RowResult, 0, len(rows))
-	var design []designInput
-	for i, in := range report.Inputs {
-		rr := RowResult{NormalizedRow: normalizedRow(rows[i], in), Outcomes: []Outcome{}, Issues: []Issue{}}
-		for _, o := range in.Outcomes {
-			oc := outcome(o, inv)
-			rr.Outcomes = append(rr.Outcomes, oc)
-			if counts(oc) && (oc.Verdict == VerdictDenied || oc.Verdict == VerdictPartial) {
-				design = append(design, gaps(rows[i].Key, o)...)
-			}
+	var gaps []designInput
+	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
 		}
-		for _, is := range report.Issues {
-			if is.Input == i {
-				rr.Issues = append(rr.Issues, Issue{
-					InstanceID: instanceOf(is.Device), Stage: is.Stage, Code: is.Code, Message: is.Message,
-					Traffic: formatTraffic(is.Traffic.Regions()),
-				})
-			}
+		rr, inputs, err := i.evaluate(r)
+		if err != nil {
+			return nil, nil, err
 		}
-		rr.Verdict = rowVerdict(rr)
 		out = append(out, rr)
+		gaps = append(gaps, inputs...)
 	}
-	return out, design
+	return out, gaps, nil
 }
-
-func outcome(o operations.TargetOutcome, inv *inventory) Outcome {
-	id := instanceOf(o.Device)
-	oc := Outcome{
-		InstanceID: id, InstanceName: inv.names[id], SnapshotID: inv.basis[id], View: o.TrafficView,
-		Conditional: o.Conditional, Traffic: formatTraffic(o.Wire.Regions()),
-		Allowed: formatTraffic(o.Policy.Allowed.Regions()), Denied: formatTraffic(o.Policy.Denied.Regions()),
-		Unmatched: formatTraffic(o.Policy.Unmatched.Regions()), Unknown: formatTraffic(o.Policy.Unknown.Regions()),
-		Rules: []RuleHit{}, Verdict: policyVerdict(o.Policy),
-	}
-	if len(o.NativeRequests) > 0 {
-		q := o.NativeRequests[0]
-		oc.Scope, oc.FromZone, oc.ToZone = q.Scope, string(q.FromZone), string(q.ToZone)
-	}
-	for _, m := range o.Matches {
-		oc.Rules = append(oc.Rules, RuleHit{
-			ID: string(m.Rule), Name: m.Name, Action: actionName(m.Action), Disabled: m.Disabled, ScheduleState: m.ScheduleState,
-		})
-	}
-	if !o.NAT.Translated.Empty() {
-		oc.NAT = &NATView{
-			Original: formatTraffic(o.NAT.Original.Regions()), Translated: formatTraffic(o.NAT.Translated.Regions()),
-			Exact: o.NAT.Exact, PossibleAllocation: o.NAT.PossibleAllocation,
-		}
-	}
-	oc.InScope = inScope(inv.scopes[id], o)
-	oc.Path = path(inv.zones[id], oc.FromZone, o)
-	return oc
-}
-
-// counts reports whether an outcome contributes to its row's verdict.
-func counts(o Outcome) bool { return o.InScope && o.Path != PathUnrouted }
-
-func path(zones map[string][]flow.AddressRange, from string, o operations.TargetOutcome) string {
-	if !o.Conditional {
-		return PathEstablished
-	}
-	if from == "" {
-		return PathReverse
-	}
-	for _, r := range o.Wire.Regions() {
-		if reversePath(zones, from, r.Source) {
-			return PathReverse
-		}
-	}
-	return PathUnrouted
-}
-
-// inScope reports whether a hit touches what the instance protects.
-func inScope(sc scope, o operations.TargetOutcome) bool {
-	if sc.all {
-		return true
-	}
-	for _, q := range o.NativeRequests {
-		if sc.zones[string(q.FromZone)] || sc.zones[string(q.ToZone)] {
-			return true
-		}
-	}
-	for _, r := range o.Wire.Regions() {
-		src, _ := flow.NewAddressSet(r.Source)
-		dst, _ := flow.NewAddressSet(r.Destination)
-		if !sc.networks.Intersection(src).Empty() || !sc.networks.Intersection(dst).Empty() {
-			return true
-		}
-	}
-	return false
-}
-
-func policyVerdict(r policy.Result) string {
-	allowed := !r.Allowed.Empty()
-	blocked := !r.Denied.Empty() || !r.Unmatched.Empty()
-	switch {
-	case !r.Unknown.Empty():
-		return VerdictUnknown
-	case allowed && blocked:
-		return VerdictPartial
-	case allowed:
+func verdict(v query.Verdict) string {
+	switch v {
+	case query.VerdictAllowed:
 		return VerdictAllowed
-	case blocked:
+	case query.VerdictDenied:
 		return VerdictDenied
+	case query.VerdictPartial:
+		return VerdictPartial
+	case query.VerdictUnset:
+		return VerdictUnlocated
+	case query.VerdictIndeterminate:
+		return VerdictUnknown
+	default:
+		return VerdictUnknown
 	}
-	return VerdictUnknown
+}
+func (i *inventory) evaluate(row Row) (RowResult, []designInput, error) {
+	n, req := parseRequest(row)
+	result := RowResult{NormalizedRow: n, Outcomes: []Outcome{}, Issues: []Issue{}}
+	if n.Status != "ok" {
+		result.Verdict = VerdictInvalid
+		return result, nil, nil
+	}
+	trace, err := i.native.Locate(req)
+	if err != nil {
+		return result, nil, err
+	}
+	block := func(id int64, code string) {
+		result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "locate", Code: code})
+	}
+	for _, id := range i.incomplete {
+		block(id, "snapshot_incomplete")
+	}
+	if len(trace.Ambiguous) > 0 {
+		block(0, "ambiguous_ownership")
+	}
+	if len(trace.ZonesNeeded) > 0 {
+		block(0, "zones_required")
+	}
+	if len(trace.Crossings) > 0 && (!trace.Excluded.Src.IsEmpty() || !trace.Excluded.Dst.IsEmpty()) {
+		block(0, "partially_unlocated")
+	}
+	var gaps []designInput
+	allow, deny, unknown := false, false, false
+	for _, cross := range trace.Crossings {
+		id := instanceOf(cross.Firewall)
+		if cross.Incomplete || !cross.Unrouted.IsEmpty() {
+			block(id, "incomplete_path")
+		}
+		for _, p := range cross.Paths {
+			oc, translated := i.pathOutcome(id, p)
+			result.Outcomes = append(result.Outcomes, oc)
+			if !oc.InScope {
+				continue
+			}
+			switch oc.Verdict {
+			case VerdictAllowed:
+				allow = true
+			case VerdictDenied:
+				deny = true
+			case VerdictPartial:
+				allow, deny = true, true
+			default:
+				unknown = true
+			}
+			if oc.Verdict != VerdictPartial && oc.Verdict != VerdictDenied {
+				continue
+			}
+			if translated || len(req.DstDomains) > 0 || len(req.Applications) > 0 || p.From == "" || p.To == "" {
+				result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "design", Code: "native_policy_mapping_required"})
+				continue
+			}
+			gaps = i.appendPathGaps(gaps, &result, row.Key, id, p)
+		}
+	}
+	result.Verdict = rowVerdict(result.Issues, allow, deny, unknown)
+	if unknown || len(result.Issues) > 0 {
+		return result, nil, nil
+	}
+	return result, gaps, nil
 }
 
-func rowVerdict(r RowResult) string {
-	if r.Status != "ok" {
-		return VerdictInvalid
+func rowVerdict(issues []Issue, allow, deny, unknown bool) string {
+	for _, issue := range issues {
+		if issue.Stage == "locate" {
+			return VerdictUnknown
+		}
+	}
+	switch {
+	case unknown:
+		return VerdictUnknown
+	case allow && deny:
+		return VerdictPartial
+	case allow:
+		return VerdictAllowed
+	case deny:
+		return VerdictDenied
+	default:
+		return VerdictUnlocated
+	}
+}
+
+func (i *inventory) pathOutcome(id int64, p query.Path) (Outcome, bool) {
+	sc := i.scopes[id]
+	oc := Outcome{InstanceID: id, InstanceName: i.names[id], SnapshotID: i.basis[id], View: "wire", FromZone: p.From, ToZone: p.To, Scope: sc.origin, Path: PathEstablished, Verdict: verdict(p.Verdict), Traffic: []string{p.Original.String()}, Rules: []RuleHit{},
+		Allowed: formatTraffic(p.Region(query.OutcomePermit)), Denied: formatTraffic(p.Region(query.OutcomeDeny)), Unmatched: formatTraffic(p.Region(query.OutcomeDefault)), Unknown: formatTraffic(p.Region(query.OutcomeUnknown))}
+	oc.InScope = sc.all || sc.zones[p.From] || sc.zones[p.To] || sc.networks.Overlaps(p.Original.Src) || sc.networks.Overlaps(p.Original.Dst)
+	oc.Conditional = len(p.Conditions) > 0
+	translated := p.DestinationNAT != nil || len(p.SourceNAT) > 0
+	if translated || len(p.NATUncertain) > 0 {
+		oc.NAT = natView(p)
 	}
 	seen := map[string]bool{}
-	for _, o := range r.Outcomes {
-		if counts(o) {
-			seen[o.Verdict] = true
+	for _, decision := range p.Decisions {
+		for _, rule := range append(decision.Deciders(), decision.Rule) {
+			if rule == nil || seen[rule.ID()] {
+				continue
+			}
+			seen[rule.ID()] = true
+			oc.Rules = append(oc.Rules, RuleHit{ID: rule.ID(), Name: rule.Spec().Name, Action: rule.Action().String(), Disabled: rule.Spec().Disabled})
 		}
 	}
-	switch {
-	case len(seen) == 0:
-		return VerdictUnlocated
-	case seen[VerdictUnknown]:
-		return VerdictUnknown
-	case len(seen) == 1 && seen[VerdictAllowed]:
-		return VerdictAllowed
-	case len(seen) == 1 && seen[VerdictDenied]:
-		return VerdictDenied
+	if p.Incomplete || oc.Conditional || len(p.NATUncertain) > 0 {
+		oc.Verdict = VerdictUnknown
 	}
-	return VerdictPartial
+	return oc, translated
 }
 
-// gaps returns the policy views of o whose traffic is denied or unmatched.
-func gaps(key string, o operations.TargetOutcome) []designInput {
-	limit := policy.Limits{}.WithDefaults().MaxRegions
-	missing, err := o.Policy.Denied.Union(o.Policy.Unmatched, limit)
-	if err != nil || missing.Empty() {
-		return nil
+func (i *inventory) appendPathGaps(gaps []designInput, result *RowResult, key string, id int64, p query.Path) []designInput {
+	sc := i.scopes[id]
+	for _, kind := range []query.Outcome{query.OutcomeDeny, query.OutcomeDefault} {
+		for _, space := range p.Region(kind).Spaces() {
+			if !sc.all && !sc.zones[p.From] && !sc.zones[p.To] && !sc.networks.ContainsSet(space.Src) && !sc.networks.ContainsSet(space.Dst) {
+				result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "locate", Code: "partial_scope"})
+				continue
+			}
+			gaps = append(gaps, designInput{key, id, i.basis[id], p.From, p.To, space.Src.String(), space.Dst.String(), space.Service.String()})
+		}
 	}
-	var out []designInput
-	for _, q := range o.NativeRequests {
-		part, err := q.Traffic.Intersection(missing, limit)
-		if err != nil || part.Empty() || q.FromZone == "" || q.ToZone == "" {
+	return gaps
+}
+
+// natView displays compiled translation candidates. A dynamic allocation or
+// uncertain rule cannot establish an exact translated endpoint.
+func natView(p query.Path) *NATView {
+	n := &NATView{Original: []string{p.Original.String()}, Translated: []string{}}
+	if len(p.NATUncertain) > 0 {
+		return n
+	}
+	base := p.Original
+	n.Exact = true
+	if h := p.DestinationNAT; h != nil {
+		if h.Translated.IsEmpty() {
+			n.Exact = false
+			return n
+		}
+		base.Dst = h.Translated
+		if h.Rule != nil {
+			n.Exact = false
+		}
+	}
+	if len(p.SourceNAT) == 0 {
+		n.Translated = append(n.Translated, base.String())
+		return n
+	}
+	rest := traffic.NewRegion(base)
+	for _, h := range p.SourceNAT {
+		if h.Rule != nil {
+			n.PossibleAllocation = true
+			n.Exact = false
+		}
+		if h.Translated.IsEmpty() {
+			n.Exact = false
 			continue
 		}
-		out = append(out, designInput{
-			RowKey: key, Device: o.Device, Revision: o.Revision, Scope: q.Scope, RuleSet: q.RuleSet,
-			FromZone: string(q.FromZone), ToZone: string(q.ToZone), Regions: part.Regions(),
-		})
+		for _, space := range h.Space.Spaces() {
+			space.Src = space.Src.Intersect(p.Original.Src)
+			if p.DestinationNAT != nil {
+				space.Dst = base.Dst
+			}
+			for _, part := range rest.Intersect(space).Spaces() {
+				rest = rest.Subtract(part)
+				part.Src = h.Translated
+				n.Translated = append(n.Translated, part.String())
+			}
+		}
 	}
-	return out
+	n.Translated = append(n.Translated, formatTraffic(rest)...)
+	return n
 }
-
 func summarize(rows []RowResult) Summary {
 	s := Summary{Rows: len(rows)}
 	for _, r := range rows {

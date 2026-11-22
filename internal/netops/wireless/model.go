@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+
+	"github.com/gatework/wireless/quality"
 )
 
 // CollectionStatus is the state of one collection.
@@ -159,31 +161,41 @@ type BSS struct {
 // TableName implements gorm's tabler.
 func (BSS) TableName() string { return "wireless_bsses" }
 
+// LinkQuality is the persisted and JSON representation of an SDK link score.
+// The SDK grade's textual encoding has no matching decoder.
+type LinkQuality struct {
+	Total   int                    `json:"total"`
+	Grade   string                 `json:"grade"`
+	Factors map[quality.Factor]int `json:"factors"`
+	Cause   quality.Cause          `json:"cause,omitempty"`
+}
+
 // Client is one wireless station associated with a controller.
 type Client struct {
-	ID            int64     `json:"id"`
-	ControllerID  int64     `json:"controllerId"`
-	MAC           string    `json:"mac" gorm:"column:mac"`
-	IP            string    `json:"ip" gorm:"column:ip"`
-	IPv6          string    `json:"ipv6" gorm:"column:ipv6"`
-	Username      string    `json:"username"`
-	APName        string    `json:"apName" gorm:"column:ap_name"`
-	RadioID       string    `json:"radioId"`
-	BSSID         string    `json:"bssid" gorm:"column:bssid"`
-	SSID          string    `json:"ssid" gorm:"column:ssid"`
-	Band          string    `json:"band"`
-	Channel       *int      `json:"channel"`
-	Protocol      string    `json:"protocol"`
-	Security      string    `json:"security"`
-	AuthMethod    string    `json:"authMethod"`
-	Status        string    `json:"status"`
-	VLAN          *int      `json:"vlan" gorm:"column:vlan"`
-	SignalDBm     *float64  `json:"signalDbm" gorm:"column:signal_dbm"`
-	RxRateMbps    *float64  `json:"rxRateMbps"`
-	TxRateMbps    *float64  `json:"txRateMbps"`
-	OnlineSeconds *int64    `json:"onlineSeconds"`
-	Details       Details   `json:"details" gorm:"serializer:json;type:jsonb"`
-	ObservedAt    time.Time `json:"observedAt"`
+	LinkQuality   *LinkQuality `json:"linkQuality" gorm:"serializer:json;type:jsonb"`
+	ID            int64        `json:"id"`
+	ControllerID  int64        `json:"controllerId"`
+	MAC           string       `json:"mac" gorm:"column:mac"`
+	IP            string       `json:"ip" gorm:"column:ip"`
+	IPv6          string       `json:"ipv6" gorm:"column:ipv6"`
+	Username      string       `json:"username"`
+	APName        string       `json:"apName" gorm:"column:ap_name"`
+	RadioID       string       `json:"radioId"`
+	BSSID         string       `json:"bssid" gorm:"column:bssid"`
+	SSID          string       `json:"ssid" gorm:"column:ssid"`
+	Band          string       `json:"band"`
+	Channel       *int         `json:"channel"`
+	Protocol      string       `json:"protocol"`
+	Security      string       `json:"security"`
+	AuthMethod    string       `json:"authMethod"`
+	Status        string       `json:"status"`
+	VLAN          *int         `json:"vlan" gorm:"column:vlan"`
+	SignalDBm     *float64     `json:"signalDbm" gorm:"column:signal_dbm"`
+	RxRateMbps    *float64     `json:"rxRateMbps"`
+	TxRateMbps    *float64     `json:"txRateMbps"`
+	OnlineSeconds *int64       `json:"onlineSeconds"`
+	Details       Details      `json:"details" gorm:"serializer:json;type:jsonb"`
+	ObservedAt    time.Time    `json:"observedAt"`
 }
 
 // TableName implements gorm's tabler.

@@ -6,17 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	gowireless "github.com/gatework/go-wireless"
-	"github.com/gatework/go-wireless/adapter/netconnector"
-	"github.com/gatework/go-wireless/collect"
-	"github.com/gatework/go-wireless/parser"
-	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
+	"github.com/gatework/wireless/vendors/h3c"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
@@ -49,25 +49,19 @@ type Leaser interface {
 	Release(ctx context.Context, deviceID int64, holder string, outcome access.Outcome, reason string) error
 }
 
-// Dialer returns the session opener for a resolved controller. The opener
-// owns connect and close; Dialer itself must not connect.
-type Dialer func(t access.Target, profile *parser.Profile) (collect.OpenSession, error)
-
 // Runner executes wireless tasks in the worker.
 type Runner struct {
-	svc       *Service
-	resolver  Resolver
-	leases    Leaser
-	dial      Dialer
-	collector *collect.Collector
-	log       *slog.Logger
+	svc      *Service
+	resolver Resolver
+	leases   Leaser
+	dial     Dialer
+	log      *slog.Logger
 }
 
 // NewRunner returns the task runner. dial opens controller sessions; use
 // ConnectorDialer outside tests.
 func NewRunner(svc *Service, resolver Resolver, leases Leaser, dial Dialer, log *slog.Logger) *Runner {
-	collector := collect.NewCollector(collect.CollectorOptions{Clock: time.Now, APFactory: netconnector.APFactory(time.Now)})
-	return &Runner{svc: svc, resolver: resolver, leases: leases, dial: dial, collector: collector, log: log}
+	return &Runner{svc: svc, resolver: resolver, leases: leases, dial: dial, log: log}
 }
 
 // Register mounts the task handlers.
@@ -152,13 +146,8 @@ func (r *Runner) read(ctx context.Context, c Collection) (observed, string) {
 	if target.Device.Type != ControllerType {
 		return observed{}, "not_a_controller"
 	}
-	profile, ok := r.svc.parserProfile(target.Profile, target.Device.Model)
-	if !ok {
-		return observed{}, "unsupported_platform"
-	}
-	dims, unsupported := split(profile, c.Dimensions)
-	if len(dims) == 0 {
-		return observed{}, "unsupported_dimensions"
+	if target.Profile != h3c.Platform {
+		return unsupportedCollection(c.Dimensions, r.svc.now()), ""
 	}
 	holder := "wireless.collection:" + strconv.FormatInt(c.ID, 10)
 	if err := r.leases.Acquire(ctx, c.ControllerID, holder, r.svc.cfg.CollectTimeout+5*time.Minute); err != nil {
@@ -167,51 +156,66 @@ func (r *Runner) read(ctx context.Context, c Collection) (observed, string) {
 		}
 		return observed{}, "device_busy"
 	}
-	snap, err := r.snapshot(ctx, c, target, profile, dims)
+	o := r.snapshot(ctx, c, target)
 	// Collection only reads, so the device is in a known state whatever
 	// happened to the session.
 	if rerr := r.leases.Release(ctx, c.ControllerID, holder, access.OutcomeKnown, ""); rerr != nil {
 		r.log.WarnContext(ctx, "wireless lease release failed", slog.Int64("collection_id", c.ID), slog.Any("error", rerr))
 	}
-	if err != nil {
-		return observed{}, "collection_invalid"
-	}
-	o, err := decode(snap, dims, unsupported)
-	if err != nil {
-		return observed{}, "collection_invalid"
-	}
 	return o, ""
 }
 
-func (r *Runner) snapshot(ctx context.Context, c Collection, t access.Target, profile *parser.Profile, dims []string) (gowireless.Snapshot, error) {
+func (r *Runner) snapshot(ctx context.Context, c Collection, target access.Target) observed {
 	cfg := r.svc.cfg
-	t.Config.CommandTimeout = max(t.Config.CommandTimeout, cfg.CommandTimeout)
-	t.Config.MaxOutputBytes = max(t.Config.MaxOutputBytes, cfg.MaxOutputBytes)
-	open, err := r.dial(t, profile)
+	target.Config.CommandTimeout = max(target.Config.CommandTimeout, cfg.CommandTimeout)
+	target.Config.MaxOutputBytes = max(target.Config.MaxOutputBytes, int(cfg.MaxOutputBytes))
+	session, err := r.dial(ctx, target)
 	if err != nil {
-		return gowireless.Snapshot{}, err
+		return failedCollection(c.Dimensions, r.svc.now(), string(failure.Primary(err)))
 	}
-	want := make([]gowireless.Dimension, 0, len(dims))
-	for _, d := range dims {
-		want = append(want, gowireless.Dimension(d))
+	prompt := session.Prompt()
+	vendor := h3c.New(h3c.Options{})
+	commands := vendor.CollectCommands(wirelessDimensions(c.Dimensions)...)
+	raw, readErr := session.Collect(ctx, commands)
+	closeErr := session.Close()
+	if prompt == "" || !captureAtPrompt(raw, prompt) {
+		return failedCollection(c.Dimensions, r.svc.now(), "controller_prompt_mismatch")
 	}
-	return r.collector.Collect(ctx, collect.Request{
-		Target:            gowireless.Record{"host": t.Device.IP, "name": t.Device.Name},
-		Profile:           profile,
-		ConnectorPlatform: t.Profile,
-		Dimensions:        want,
-		APNames:           c.APNames,
-		APCredentials:     r.apCredentials,
-		Open:              open,
-	})
+	o := decodeCapture(ctx, vendor, raw, c.Dimensions, r.svc.now())
+	if readErr != nil || closeErr != nil {
+		o.sessionCode = string(failure.Primary(errors.Join(readErr, closeErr)))
+	}
+	if slices.Contains(c.Dimensions, DimLLDP) {
+		read := apReader{target: target, prompt: prompt, username: cfg.APUsername, password: cfg.APPassword}
+		o.collectNeighbors(ctx, c.APNames, read.read)
+	}
+	return o
 }
 
-func (r *Runner) apCredentials(context.Context) (collect.APCredentials, error) {
-	cfg := r.svc.cfg
-	if cfg.APUsername == "" || cfg.APPassword == "" {
-		return collect.APCredentials{}, errors.New("wireless: AP credentials not configured")
+// captureAtPrompt refuses data gathered under a different device prompt.
+func captureAtPrompt(c capture.Capture, prompt string) bool {
+	for _, answer := range c.Outputs {
+		if answer.OK() && answer.Prompt != prompt {
+			return false
+		}
 	}
-	return collect.APCredentials{Username: cfg.APUsername, Password: cfg.APPassword}, nil
+	return true
+}
+
+func collectionWithStatus(dims []string, at time.Time, status evidence.Status, code string) observed {
+	o := observed{at: at, sessionCode: code}
+	for _, dim := range dims {
+		o.results = append(o.results, DimensionResult{Dimension: dim, Status: string(status), Issues: []string{code}})
+	}
+	return o
+}
+
+func unsupportedCollection(dims []string, at time.Time) observed {
+	return collectionWithStatus(dims, at, evidence.StatusUnsupported, "unsupported_platform")
+}
+
+func failedCollection(dims []string, at time.Time, code string) observed {
+	return collectionWithStatus(dims, at, evidence.StatusFailed, code)
 }
 
 // requeue returns a busy collection to the queue and asks asynq to retry.
@@ -274,39 +278,10 @@ func (r *Runner) recover(ctx context.Context, _ *asynq.Task) error {
 	return nil
 }
 
-// split separates the requested dimensions the profile reads from those it
-// cannot.
-func split(p *parser.Profile, requested []string) (dims, unsupported []string) {
-	have := map[string]bool{}
-	for _, d := range p.Dimensions() {
-		have[string(d)] = true
-	}
-	for _, d := range requested {
-		if have[d] {
-			dims = append(dims, d)
-		} else {
-			unsupported = append(unsupported, d)
-		}
-	}
-	return dims, unsupported
-}
-
 func retriesLeft(ctx context.Context) bool {
 	n, ok := asynq.GetRetryCount(ctx)
 	limit, ok2 := asynq.GetMaxRetry(ctx)
 	return ok && ok2 && n < limit
-}
-
-// ConnectorDialer opens real controller sessions through net-connector and
-// the go-wireless adapter.
-func ConnectorDialer() Dialer {
-	return func(t access.Target, profile *parser.Profile) (collect.OpenSession, error) {
-		d, err := connector.New(t.Platform, t.Config)
-		if err != nil {
-			return nil, fmt.Errorf("wireless: new session %s: %w", t.Device.IP, err)
-		}
-		return netconnector.Open(d, profile), nil
-	}
 }
 
 // jsonValue encodes v for a jsonb column in an Updates map.

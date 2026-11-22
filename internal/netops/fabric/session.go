@@ -3,63 +3,37 @@ package fabric
 import (
 	"context"
 	"errors"
-	"fmt"
-
-	"github.com/gatework/go-vxlan/adapter/netconnector"
-	"github.com/gatework/go-vxlan/collect"
-	"github.com/gatework/net-connector/connector"
 
 	"github.com/gatework/motor/internal/netops/access"
 )
 
-// Conversation is one exclusive device session lent to a callback. Read
-// captures a show command for go-vxlan; Execute sends configuration.
+// Conversation is one exclusive switch session borrowed by a collection or change.
 type Conversation interface {
-	collect.Session
-	Execute(ctx context.Context, script connector.Script) (connector.Result, error)
+	Read(ctx context.Context, command string) (string, error)
+	Execute(ctx context.Context, script access.Script) (access.Result, error)
 }
 
-// Dialer opens a session to a resolved target and lends it to run, which
-// must not keep it. It closes the session when run returns.
-type Dialer func(ctx context.Context, t access.Target, run func(context.Context, Conversation) error) error
+// Dialer opens a session to a resolved target and closes it after run.
+type Dialer func(context.Context, access.Target, func(context.Context, Conversation) error) error
 
-// ConnectorDialer opens real device sessions through net-connector.
+// ConnectorDialer opens a real device session for one callback.
 func ConnectorDialer() Dialer {
 	return func(ctx context.Context, t access.Target, run func(context.Context, Conversation) error) (err error) {
-		d, err := connector.New(t.Platform, t.Config)
+		s, err := access.Open(ctx, t)
 		if err != nil {
-			return fmt.Errorf("fabric: new session %s: %w", t.Device.IP, err)
+			return err
 		}
-		defer func() {
-			if closeErr := d.Close(); closeErr != nil {
-				err = errors.Join(err, fmt.Errorf("fabric: close session: %w", closeErr))
-			}
-		}()
-		if err := d.Connect(ctx); err != nil {
-			return fmt.Errorf("fabric: connect %s: %w", t.Device.IP, err)
-		}
-		opErr, cleanupErr := d.WithBorrowedOperation(ctx, func(ctx context.Context, op *connector.Operation) error {
-			return run(ctx, conversation{Operation: op, Device: d, op: op})
-		})
-		return errors.Join(opErr, cleanupErr)
+		defer func() { err = errors.Join(err, s.Close()) }()
+		return run(ctx, conversation{s})
 	}
 }
 
-// conversation adapts a borrowed net-connector operation.
-type conversation struct {
-	netconnector.Session
+type conversation struct{ s *access.Session }
 
-	op *connector.Operation
+func (c conversation) Read(ctx context.Context, command string) (string, error) {
+	return c.s.Show(ctx, command)
 }
 
-// Execute sends a configuration script on the borrowed operation.
-func (c conversation) Execute(ctx context.Context, script connector.Script) (connector.Result, error) {
-	return c.op.ExecuteScript(ctx, script, connector.ExecuteOptions{})
-}
-
-// opener adapts a Dialer to go-vxlan's collection protocol.
-func opener(dial Dialer, t access.Target) collect.OpenSession {
-	return func(ctx context.Context, fn func(context.Context, collect.Session) error) error {
-		return dial(ctx, t, func(ctx context.Context, c Conversation) error { return fn(ctx, c) })
-	}
+func (c conversation) Execute(ctx context.Context, script access.Script) (access.Result, error) {
+	return c.s.ExecuteScript(ctx, script)
 }

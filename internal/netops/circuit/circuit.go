@@ -60,6 +60,8 @@ type Input struct {
 type Filter struct {
 	page.Query
 
+	Monitored *bool `form:"monitored"`
+
 	Keyword      string `form:"keyword"`
 	Status       Status `form:"status"`
 	Category     string `form:"category"`
@@ -71,9 +73,10 @@ type Filter struct {
 
 // Options are the distinct values the list filters offer.
 type Options struct {
-	Providers     []string `json:"providers"`
-	Regions       []string `json:"regions"`
-	Organizations []string `json:"organizations"`
+	ZabbixConfigured bool     `json:"zabbixConfigured"`
+	Providers        []string `json:"providers"`
+	Regions          []string `json:"regions"`
+	Organizations    []string `json:"organizations"`
 }
 
 // Metrics reads Zabbix monitoring data. *zabbix.MetricsService implements it.
@@ -190,7 +193,7 @@ func (s *Service) Delete(ctx context.Context, id, version int64) error {
 
 // Options returns the distinct providers, regions and organisations.
 func (s *Service) Options(ctx context.Context) (Options, error) {
-	out := Options{}
+	out := Options{ZabbixConfigured: s.metrics != nil}
 	for _, c := range []struct {
 		column string
 		dst    *[]string
@@ -221,6 +224,9 @@ func (s *Service) filtered(ctx context.Context, f Filter) *gorm.DB {
 		if c.v != "" {
 			q = q.Where(c.col+" = ?", c.v)
 		}
+	}
+	if f.Monitored != nil {
+		q = q.Where("(a_zabbix_host_id <> '' OR z_zabbix_host_id <> '') = ?", *f.Monitored)
 	}
 	if f.DeviceID > 0 {
 		q = q.Where("a_device_id = ? OR z_device_id = ?", f.DeviceID, f.DeviceID)

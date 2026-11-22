@@ -8,51 +8,80 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/gatework/go-netops/evidence"
-	vxlan "github.com/gatework/go-vxlan"
-	vfabric "github.com/gatework/go-vxlan/fabric"
+	fabricdevice "github.com/gatework/fabric/device"
+	fabricplan "github.com/gatework/fabric/plan"
+	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
 
 var errNoConfiguration = errors.New("fabric: no complete configuration evidence")
 
-// storedObservation is the persisted shape of a go-vxlan observation.
+// observationFormat distinguishes typed SDK evidence from older records.
+const observationFormat = 1
+
 type storedObservation struct {
-	Status   evidence.Status   `json:"status"`
-	Records  []json.RawMessage `json:"records"`
-	Issues   []json.RawMessage `json:"issues"`
-	Evidence []json.RawMessage `json:"evidence"`
+	Format int              `json:"format"`
+	Facts  json.RawMessage  `json:"facts"`
+	Issues []evidence.Issue `json:"issues,omitempty"`
 }
 
-// dimensions returns the go-vxlan dimensions a collection mode reads.
-func dimensions(m Mode) []string {
-	var out []string
-	for _, d := range vfabric.Dimensions() {
-		isConfig := d == vfabric.DimConfiguration
-		if m == ModeAll || (m == ModeConfiguration) == isConfig {
-			out = append(out, string(d))
+type collectedDimension struct {
+	status evidence.Status
+	at     time.Time
+	facts  any
+	issues []evidence.Issue
+}
+
+type observationsByDimension map[evidence.Dimension]collectedDimension
+
+// dimensions returns the vendor probes selected by the collection mode.
+func dimensions(m Mode) []evidence.Dimension {
+	var out []evidence.Dimension
+	for _, d := range fabricdevice.Dimensions() {
+		if m == ModeAll || (m == ModeConfiguration) == (d == fabricdevice.DimConfig) {
+			out = append(out, d)
 		}
 	}
 	return out
 }
 
-// storeSnapshot records every device dimension of a snapshot. A failed
-// dimension only updates the attempt; earlier usable evidence stays.
-func (s *Service) storeSnapshot(ctx context.Context, collectionID, deviceID int64, snap vxlan.Snapshot) error {
+// dimensionName keeps the operator-facing names independent of SDK identifiers.
+func dimensionName(dim evidence.Dimension) string {
+	switch dim {
+	case fabricdevice.DimCDP:
+		return "cdp_neighbors"
+	case fabricdevice.DimBGP:
+		return "bgp_neighbors"
+	case fabricdevice.DimOSPF:
+		return "ospf_neighbors"
+	case fabricdevice.DimMACs:
+		return "mac_addresses"
+	case fabricdevice.DimL2Routes:
+		return "l2route_macs"
+	case fabricdevice.DimMACIPs:
+		return "l2route_mac_ips"
+	default:
+		return string(dim)
+	}
+}
+
+// storeSnapshot records each attempt and preserves older usable evidence
+// for failed dimensions.
+func (s *Service) storeSnapshot(ctx context.Context, collectionID, deviceID int64, snap observationsByDimension) error {
 	now := s.now()
-	for _, dim := range vfabric.Dimensions() {
-		o, ok := snap.Dimensions[string(dim)]
-		if !ok {
-			continue
+	for dim, o := range snap {
+		facts, err := json.Marshal(o.facts)
+		if err != nil {
+			return fmt.Errorf("fabric: encode %s facts: %w", dim, err)
 		}
-		body, err := json.Marshal(o)
+		body, err := json.Marshal(storedObservation{Format: observationFormat, Facts: facts, Issues: o.issues})
 		if err != nil {
 			return fmt.Errorf("fabric: encode observation %s: %w", dim, err)
 		}
-		observedAt := now
-		if o.CompletedAt != nil {
-			observedAt = *o.CompletedAt
+		observedAt := o.at
+		if observedAt.IsZero() {
+			observedAt = now
 		}
 		err = s.db.WithContext(ctx).Exec(`
 INSERT INTO fabric_observations AS o (device_id, dimension, status, observation, observed_at, collection_id, attempted_at, attempt_status)
@@ -63,7 +92,7 @@ ON CONFLICT (device_id, dimension) DO UPDATE SET
     observation   = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.observation ELSE o.observation END,
     observed_at   = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.observed_at ELSE o.observed_at END,
     collection_id = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.collection_id ELSE o.collection_id END`,
-			deviceID, string(dim), o.Status, string(body), observedAt, collectionID, now, o.Status).Error
+			deviceID, string(dim), o.status.String(), string(body), observedAt, collectionID, now, o.status.String()).Error
 		if err != nil {
 			return fmt.Errorf("fabric: store observation %d/%s: %w", deviceID, dim, err)
 		}
@@ -100,11 +129,19 @@ func (s *Service) observations(ctx context.Context, deviceIDs []int64, dims ...s
 // twice its collection interval, counts as partial.
 func effectiveStatus(o Observation, f Fabric, now time.Time) evidence.Status {
 	status := evidence.Status(o.Status)
+	if status.Usable() {
+		var format struct {
+			Format int `json:"format"`
+		}
+		if err := json.Unmarshal(o.Data, &format); err != nil || format.Format != observationFormat {
+			return evidence.StatusNotRequested
+		}
+	}
 	if status != evidence.StatusComplete {
 		return status
 	}
 	interval := time.Duration(f.RuntimeMinutes) * time.Minute
-	if o.Dimension == string(vfabric.DimConfiguration) {
+	if o.Dimension == string(fabricdevice.DimConfig) {
 		interval = time.Duration(f.ConfigMinutes) * time.Minute
 	}
 	if o.AttemptStatus == string(evidence.StatusFailed) || now.Sub(o.ObservedAt) > 2*interval {
@@ -113,57 +150,91 @@ func effectiveStatus(o Observation, f Fabric, now time.Time) evidence.Status {
 	return status
 }
 
-// typedDevice builds the go-vxlan model of one device from its stored
-// evidence, or nil when there is none.
-func typedDevice(d device.Device, obs map[string]Observation, f Fabric, now time.Time) *vfabric.Device {
-	if len(obs) == 0 {
-		return nil
-	}
-	dims := map[evidence.Dimension]vfabric.Observed{}
-	for name, o := range obs {
-		var so storedObservation
-		if err := json.Unmarshal(o.Data, &so); err != nil {
+// typedDevice reconstructs a switch from its independently timestamped dimensions.
+func typedDevice(d device.Device, obs map[string]Observation, f Fabric, now time.Time) *fabricdevice.Switch {
+	sw := &fabricdevice.Switch{Identity: switchIdentity(d, f.Code)}
+	included := false
+	for _, dim := range fabricdevice.Dimensions() {
+		o, ok := obs[string(dim)]
+		if !ok {
 			continue
 		}
-		dims[evidence.Dimension(name)] = vfabric.Observed{
-			Status: effectiveStatus(o, f, now), Records: so.Records, Issues: so.Issues, Evidence: so.Evidence,
+		status := effectiveStatus(o, f, now)
+		sw.Coverage = sw.Coverage.With(dim, status)
+		if !status.Usable() {
+			continue
 		}
+		var so storedObservation
+		if err := json.Unmarshal(o.Data, &so); err != nil || json.Unmarshal(so.Facts, dimensionFacts(sw, dim)) != nil {
+			sw.Coverage = sw.Coverage.With(dim, evidence.StatusFailed)
+			continue
+		}
+		if len(so.Issues) > 0 {
+			if sw.Issues == nil {
+				sw.Issues = make(map[evidence.Dimension][]evidence.Issue)
+			}
+			sw.Issues[dim] = so.Issues
+		}
+		included = true
 	}
-	return vfabric.NewDevice(vfabric.Identity{Host: hostOf(d), Name: d.Name, Model: d.Model}, dims)
+	if !included {
+		return nil
+	}
+	return sw
 }
 
-// configuration returns a device's configuration evidence as the exact
-// record go-vxlan fingerprints and as the typed model. It fails unless the
-// evidence is complete and current.
-func configuration(o Observation, f Fabric, now time.Time) (vxlan.Record, *vfabric.Configuration, error) {
-	if effectiveStatus(o, f, now) != evidence.StatusComplete {
-		return nil, nil, errNoConfiguration
+func switchIdentity(d device.Device, region string) fabricdevice.Identity {
+	addr, _ := netip.ParseAddr(hostOf(d))
+	return fabricdevice.Identity{Name: d.Name, Mgmt: addr, Model: d.Model, Region: region, Role: roleOf(d)}
+}
+
+// configuration returns complete current configuration evidence for planning.
+func configuration(o Observation, f Fabric, now time.Time) (*fabricdevice.Config, error) {
+	if !effectiveStatus(o, f, now).Complete() {
+		return nil, errNoConfiguration
 	}
 	var so storedObservation
-	if err := json.Unmarshal(o.Data, &so); err != nil || len(so.Records) != 1 {
-		return nil, nil, errNoConfiguration
+	var cfg *fabricdevice.Config
+	if err := json.Unmarshal(o.Data, &so); err != nil || json.Unmarshal(so.Facts, &cfg) != nil ||
+		cfg == nil || !fabricplan.Fingerprint(cfg).Valid() {
+		return nil, errNoConfiguration
 	}
-	return decodeConfiguration(so.Records[0])
+	return cfg, nil
 }
 
-// decodeConfiguration decodes one configuration record, keeping exact
-// numbers for the fingerprint and rejecting unmodeled facts.
-func decodeConfiguration(raw []byte) (vxlan.Record, *vfabric.Configuration, error) {
-	record, err := vxlan.DecodeDocument(raw)
-	if err != nil {
-		return nil, nil, fmt.Errorf("fabric: decode configuration: %w", err)
+// dimensionFacts points at the typed facts a single observation can replace.
+func dimensionFacts(sw *fabricdevice.Switch, dim evidence.Dimension) any {
+	switch dim {
+	case fabricdevice.DimConfig:
+		return &sw.Config
+	case fabricdevice.DimCDP:
+		return &sw.State.Neighbors
+	case fabricdevice.DimNVEPeers:
+		return &sw.State.NVEPeers
+	case fabricdevice.DimNVEVNIs:
+		return &sw.State.NVEVNIs
+	case fabricdevice.DimBGP:
+		return &sw.State.BGP
+	case fabricdevice.DimOSPF:
+		return &sw.State.OSPF
+	case fabricdevice.DimVPC:
+		return &sw.State.VPC
+	case fabricdevice.DimInterfaces:
+		return &sw.State.Interfaces
+	case fabricdevice.DimPortChannels:
+		return &sw.State.PortChannels
+	case fabricdevice.DimMACs:
+		return &sw.State.MACs
+	case fabricdevice.DimL2Routes:
+		return &sw.State.L2Routes
+	case fabricdevice.DimMACIPs:
+		return &sw.State.MACIPs
+	default:
+		return nil
 	}
-	typed, err := vfabric.DecodeConfiguration(raw)
-	if err != nil {
-		return nil, nil, fmt.Errorf("fabric: model configuration: %w", err)
-	}
-	if !typed.Complete() {
-		return nil, nil, errNoConfiguration
-	}
-	return record, typed, nil
 }
 
-// hostOf returns the canonical address go-vxlan identifies a device by.
+// hostOf returns the canonical address the SDK identifies a device by.
 func hostOf(d device.Device) string {
 	if a, err := netip.ParseAddr(d.IP); err == nil {
 		return a.String()

@@ -12,8 +12,9 @@ import (
 
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
-	"github.com/gatework/net-connector/connector"
+	"github.com/gatework/netops/failure"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/task"
@@ -37,7 +38,7 @@ type Leaser interface {
 // Session runs a script on a connected device. *connector.Device
 // implements it; tests substitute fakes.
 type Session interface {
-	ExecuteScript(ctx context.Context, script connector.Script, opts connector.ExecuteOptions) (connector.Result, error)
+	ExecuteScript(ctx context.Context, script access.Script) (access.Result, error)
 	Close() error
 }
 
@@ -46,6 +47,7 @@ type Dialer func(ctx context.Context, t access.Target) (Session, error)
 
 // Runner executes deployment tasks in the worker.
 type Runner struct {
+	checks map[string]CheckOperation
 	svc    *Service
 	leases Leaser
 	dial   Dialer
@@ -53,8 +55,12 @@ type Runner struct {
 }
 
 // NewRunner returns the task runner. dial opens device sessions.
-func NewRunner(svc *Service, leases Leaser, dial Dialer, log *slog.Logger) *Runner {
-	return &Runner{svc: svc, leases: leases, dial: dial, log: log}
+func NewRunner(svc *Service, leases Leaser, dial Dialer, log *slog.Logger, checks ...map[string]CheckOperation) *Runner {
+	r := &Runner{svc: svc, leases: leases, dial: dial, log: log}
+	if len(checks) > 0 {
+		r.checks = checks[0]
+	}
+	return r
 }
 
 // Register mounts the task handlers.
@@ -85,7 +91,7 @@ type targetPayload struct {
 // schedule queues the start of a scheduled deployment for its time. Edits
 // bump the version, which makes earlier start tasks no-ops.
 func (s *Service) schedule(ctx context.Context, d Deployment) error {
-	if d.Status != StatusScheduled || d.ScheduledAt == nil {
+	if d.Status != StatusScheduled || d.ScheduledAt == nil || d.ApprovedBy == nil {
 		return nil
 	}
 	b, err := json.Marshal(startPayload{DeploymentID: d.ID, Version: d.Version})
@@ -131,6 +137,7 @@ func (r *Runner) start(ctx context.Context, t *asynq.Task) error {
 	}
 	res := r.svc.db.WithContext(ctx).Model(&Deployment{}).
 		Where("id = ? AND version = ? AND status = ? AND NOT cancel_requested", p.DeploymentID, p.Version, StatusScheduled).
+		Where("approved_by IS NOT NULL AND window_start <= ? AND window_end > ?", r.svc.now(), r.svc.now()).
 		Updates(map[string]any{"status": StatusQueued, "version": gorm.Expr("version + 1"), "updated_at": r.svc.now()})
 	if res.Error != nil {
 		return fmt.Errorf("deploy: start %d: %w", p.DeploymentID, res.Error)
@@ -163,9 +170,20 @@ func (r *Runner) claim(ctx context.Context, id int64) (Target, bool, error) {
 	var tg Target
 	claimed := false
 	err := r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		res := tx.Model(&Target{}).
-			Where("id = ? AND status = ? AND deployment_id IN (SELECT id FROM deployments WHERE status IN ? AND NOT cancel_requested)",
-				id, TargetPending, []Status{StatusQueued, StatusRunning}).
+		// Serialize lifecycle changes on the deployment before touching targets.
+		// Cancel and finish acquire rows in this same order.
+		var d Deployment
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = (?) AND status IN ? AND NOT cancel_requested",
+				tx.Model(&Target{}).Select("deployment_id").Where("id = ?", id), []Status{StatusQueued, StatusRunning}).
+			Take(&d).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("deploy: lock deployment for target %d: %w", id, err)
+		}
+		res := tx.Model(&Target{}).Where("id = ? AND status = ?", id, TargetPending).
 			Updates(map[string]any{"status": TargetRunning, "started_at": r.svc.now()})
 		if res.Error != nil {
 			return fmt.Errorf("deploy: claim target %d: %w", id, res.Error)
@@ -186,6 +204,9 @@ func (r *Runner) claim(ctx context.Context, id int64) (Target, bool, error) {
 // push runs the script and returns the target's outcome. It never returns
 // an error: every failure is an outcome to record.
 func (r *Runner) push(ctx context.Context, tg Target) (TargetStatus, string, string) {
+	if !r.svc.cfg.Enabled {
+		return TargetFailed, "deploy_disabled", ""
+	}
 	resolved, err := r.svc.resolver.Resolve(ctx, tg.DeviceID, access.ModeWrite)
 	if err != nil {
 		return TargetFailed, "device_not_ready", ""
@@ -193,7 +214,7 @@ func (r *Runner) push(ctx context.Context, tg Target) (TargetStatus, string, str
 	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile {
 		return TargetFailed, "device_changed", ""
 	}
-	script, err := connector.ParseScript(tg.Script, "deployment")
+	script, err := access.ParseScript(tg.Script)
 	if err != nil {
 		return TargetFailed, "script_invalid", ""
 	}
@@ -205,7 +226,7 @@ func (r *Runner) push(ctx context.Context, tg Target) (TargetStatus, string, str
 		return TargetFailed, "device_busy", ""
 	}
 
-	status, code, output := r.write(ctx, tg, resolved, script)
+	status, code, output := r.write(ctx, tg, resolved, script, holder)
 	outcome := access.OutcomeKnown
 	if status == TargetUncertain {
 		outcome = access.OutcomeUncertain
@@ -222,23 +243,52 @@ func (r *Runner) push(ctx context.Context, tg Target) (TargetStatus, string, str
 }
 
 // write opens the session, records the write intent and runs the script.
-func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, script connector.Script) (TargetStatus, string, string) {
+func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, script access.Script, holder string) (TargetStatus, string, string) {
 	sess, err := r.dial(ctx, resolved)
 	if err != nil {
 		return TargetFailed, "connection_failed", ""
 	}
-	if err := r.svc.db.WithContext(ctx).Model(&Target{}).Where("id = ? AND status = ?", tg.ID, TargetRunning).
-		Update("attempted", true).Error; err != nil {
+	op, err := r.checkManaged(ctx, tg, sess, script)
+	if err != nil || op.Satisfied {
+		closeErr := sess.Close()
+		if err != nil {
+			return TargetFailed, "precondition_failed", ""
+		}
+		if closeErr != nil {
+			return TargetFailed, "close_failed", ""
+		}
+		return TargetSucceeded, "already_satisfied", ""
+	}
+	db := r.svc.db.WithContext(ctx)
+	held := db.Model(&access.Lease{}).Select("device_id").
+		Where("device_id = ? AND holder = ? AND state = ? AND expires_at > ?", tg.DeviceID, holder, access.LeaseHeld, r.svc.now())
+	intent := db.Model(&Target{}).
+		Where("id = ? AND status = ? AND NOT attempted AND device_id IN (?)", tg.ID, TargetRunning, held).
+		Where("deployment_id IN (?)", db.Model(&Deployment{}).Select("id").Where("risk = 'standard' OR (approved_by IS NOT NULL AND ((risk = 'normal' AND window_start IS NULL) OR (window_start <= ? AND window_end > ?)))", r.svc.now(), r.svc.now())).
+		Update("attempted", true)
+	if intent.Error != nil || intent.RowsAffected != 1 {
 		closeErr := sess.Close()
 		r.log.ErrorContext(ctx, "deploy write intent not recorded", slog.Int64("target_id", tg.ID),
-			slog.Any("error", err), slog.Any("close_error", closeErr))
+			slog.Any("error", intent.Error), slog.Any("close_error", closeErr))
 		return TargetFailed, "intent_not_recorded", ""
 	}
-	res, runErr := sess.ExecuteScript(ctx, script, connector.ExecuteOptions{})
+	res, runErr := op.Write(ctx, script)
+	verifyFailed := runErr == nil && op.Verify != nil && op.Verify(ctx) != nil
 	closeErr := sess.Close()
-	output := r.receipts(ctx, tg.ID, res)
+	output, receiptErr := r.receipts(ctx, tg.ID, res)
+	if receiptErr != nil {
+		r.log.ErrorContext(ctx, "deploy receipts not recorded", slog.Int64("target_id", tg.ID), slog.Any("error", receiptErr))
+		if anyWritten(res) || runErr == nil {
+			return TargetUncertain, "receipts_not_recorded", output
+		}
+		return TargetFailed, "receipts_not_recorded", output
+	}
 
 	switch {
+	case verifyFailed:
+		return TargetUncertain, "verification_failed", output
+	case runErr == nil && res.Accepted != len(script):
+		return TargetUncertain, "receipts_incomplete", output
 	case runErr == nil && closeErr == nil:
 		return TargetSucceeded, "", output
 	case runErr == nil:
@@ -252,37 +302,40 @@ func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, s
 
 // receipts stores one receipt per attempted command and returns the joined
 // output. It runs after the context may have ended, so it uses its own.
-func (r *Runner) receipts(ctx context.Context, targetID int64, res connector.Result) string {
+func (r *Runner) receipts(ctx context.Context, targetID int64, res access.Result) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	attempts := res.Attempts()
+	attempts := res.Attempts
 	rows := make([]Receipt, 0, len(attempts))
 	var out strings.Builder
 	for i, a := range attempts {
-		raw := a.Response().Raw()
-		cmd := a.Command()
-		text := cmd.Text
-		if cmd.Sensitive {
-			text = "[redacted]"
-		}
-		if cmd.OutputSensitive {
-			raw = "[redacted]"
-		}
-		rows = append(rows, Receipt{TargetID: targetID, Step: i + 1, Command: text, Output: raw, Written: a.Written(), Complete: a.Complete()})
+		raw := a.Output
+		text := a.Command
+		rows = append(rows, Receipt{TargetID: targetID, Step: i + 1, Command: text, Output: raw, Written: a.Written, WriteUnconfirmed: a.WriteUnconfirmed, Complete: a.Complete})
 		if out.Len() < maxTargetOutput {
 			out.WriteString(raw)
-		}
-	}
-	if len(rows) > 0 {
-		if err := r.svc.db.WithContext(ctx).Create(&rows).Error; err != nil {
-			r.log.ErrorContext(ctx, "deploy receipts not recorded", slog.Int64("target_id", targetID), slog.Any("error", err))
 		}
 	}
 	s := out.String()
 	if len(s) > maxTargetOutput {
 		s = strings.ToValidUTF8(s[:maxTargetOutput], "")
 	}
-	return s
+	if len(rows) == 0 {
+		return s, nil
+	}
+	err := r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stored := tx.CreateInBatches(&rows, 500)
+		if stored.Error != nil {
+			return stored.Error
+		}
+		if stored.RowsAffected != int64(len(rows)) {
+			return fmt.Errorf("deploy: stored %d of %d receipts", stored.RowsAffected, len(rows))
+		}
+		// A prompt can also belong to a rejected command or a driver hook.
+		// Only accepted script commands advance operator-visible progress.
+		return tx.Model(&Target{}).Where("id = ?", targetID).Update("completed_steps", res.Accepted).Error
+	})
+	return s, err
 }
 
 // finish records the target's outcome and settles its deployment.
@@ -291,12 +344,16 @@ func (r *Runner) finish(ctx context.Context, tg Target, status TargetStatus, cod
 	defer cancel()
 	now := r.svc.now()
 	return r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var steps int64
-		if err := tx.Model(&Receipt{}).Where("target_id = ? AND complete", tg.ID).Count(&steps).Error; err != nil {
-			return fmt.Errorf("deploy: count receipts: %w", err)
+		if _, err := r.svc.load(tx.Clauses(clause.Locking{Strength: "UPDATE"}), tg.DeploymentID); err != nil {
+			return err
 		}
-		err := tx.Model(&Target{}).Where("id = ? AND status = ?", tg.ID, TargetRunning).Updates(map[string]any{
-			"status": status, "error_code": code, "output": output, "completed_steps": steps, "finished_at": now,
+		q := tx.Model(&Target{}).Where("id = ? AND status = ?", tg.ID, TargetRunning)
+		if code == "worker_lost" {
+			// The worker may have recorded intent since the recovery scan.
+			q = q.Where("attempted = ?", tg.Attempted)
+		}
+		err := q.Updates(map[string]any{
+			"status": status, "error_code": code, "output": output, "finished_at": now,
 		}).Error
 		if err != nil {
 			return fmt.Errorf("deploy: finish target %d: %w", tg.ID, err)
@@ -309,6 +366,9 @@ func (r *Runner) finish(ctx context.Context, tg Target, status TargetStatus, cod
 // that held them vanished, so whatever they wrote is unknown. The lease
 // sweep quarantines their devices.
 func (r *Runner) recover(ctx context.Context, _ *asynq.Task) error {
+	if err := r.recoverSchedules(ctx); err != nil {
+		return err
+	}
 	deadline := r.svc.now().Add(-(r.svc.cfg.TargetTimeout + 6*time.Minute))
 	var stale []Target
 	if err := r.svc.db.WithContext(ctx).Where("status = ? AND started_at < ?", TargetRunning, deadline).Find(&stale).Error; err != nil {
@@ -384,9 +444,9 @@ func finalStatus(c map[TargetStatus]int, total int) Status {
 	return StatusFailed
 }
 
-func anyWritten(res connector.Result) bool {
-	for _, a := range res.Attempts() {
-		if a.Written() > 0 {
+func anyWritten(res access.Result) bool {
+	for _, a := range res.Attempts {
+		if a.Written > 0 || a.WriteUnconfirmed {
 			return true
 		}
 	}
@@ -394,8 +454,8 @@ func anyWritten(res connector.Result) bool {
 }
 
 func errorCode(err error) string {
-	if ce, ok := errors.AsType[*connector.Error](err); ok && ce.Code != "" {
-		return ce.Code
+	if ce, ok := errors.AsType[*failure.Error](err); ok && ce.Code != "" {
+		return string(ce.Code)
 	}
 	if errors.Is(err, context.Canceled) {
 		return "cancelled"

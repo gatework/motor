@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,11 +14,12 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	vxlan "github.com/gatework/go-vxlan"
-	vchange "github.com/gatework/go-vxlan/change"
-	"github.com/gatework/go-vxlan/collect"
-	"github.com/gatework/go-vxlan/parser"
-	"github.com/gatework/net-connector/connector"
+	fabricdevice "github.com/gatework/fabric/device"
+	fabricplan "github.com/gatework/fabric/plan"
+	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/netops/change"
+	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/failure"
 
 	"github.com/gatework/motor/internal/netops/access"
 )
@@ -55,14 +57,18 @@ func (r *Runner) change(ctx context.Context, t *asynq.Task) error {
 		return fmt.Errorf("fabric: lock for change %d: %w", ch.ID, err)
 	}
 	defer r.unlock(ctx, ch.FabricID, holder)
+	now := r.svc.now()
 	res := r.svc.db.WithContext(ctx).Model(&Change{}).
 		Where("id = ? AND status = ? AND NOT cancel_requested", ch.ID, ChangeQueued).
-		Updates(map[string]any{"status": ChangeRunning, "started_at": r.svc.now(), "updated_at": r.svc.now()})
+		Updates(map[string]any{"status": ChangeRunning, "started_at": now, "updated_at": now})
 	if res.Error != nil {
 		return fmt.Errorf("fabric: claim change %d: %w", ch.ID, res.Error)
 	}
 	if res.RowsAffected == 0 {
 		return nil
+	}
+	if !ch.approvedAt(now) {
+		return r.closeChange(ctx, ch.ID, "approval_window_closed")
 	}
 	attempted := r.runTargets(ctx, ch.ID)
 	if err := r.closeChange(ctx, ch.ID, "stopped"); err != nil {
@@ -110,7 +116,7 @@ func (r *Runner) runTargets(ctx context.Context, changeID int64) bool {
 // apply runs one target under its device lease. It never returns an
 // error: every failure is an outcome to record.
 func (r *Runner) apply(ctx context.Context, tg ChangeTarget) outcome {
-	plan, err := vchange.NewExecutionPlan([]byte(tg.Plan), planItem)
+	plan, err := decodePlan(tg)
 	if err != nil {
 		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}
 	}
@@ -121,9 +127,9 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) outcome {
 	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile {
 		return outcome{status: ChangeTargetFailed, code: "device_changed"}
 	}
-	profile, err := r.svc.profiles.Fetch(platformNXOS, resolved.Device.Model)
-	if err != nil {
-		return outcome{status: ChangeTargetFailed, code: "unsupported_platform"}
+	bound := planDevice(resolved.Device, resolved.Profile)
+	if target := plan.Target(); target.ID != bound.ID || target.Mgmt != bound.Mgmt || target.Platform != bound.Platform {
+		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}
 	}
 	holder := "fabric.change-target:" + strconv.FormatInt(tg.ID, 10)
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+5*time.Minute); err != nil {
@@ -133,7 +139,7 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) outcome {
 		return outcome{status: ChangeTargetFailed, code: "device_busy"}
 	}
 	dctx, cancel := context.WithTimeout(ctx, r.svc.cfg.DeviceTimeout)
-	o := r.write(dctx, tg, resolved, profile, plan)
+	o := r.write(dctx, tg, resolved, plan)
 	cancel()
 	result := access.OutcomeKnown
 	if o.status == ChangeTargetUncertain {
@@ -151,11 +157,11 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) outcome {
 
 // write opens the session and runs the steps of one target. A session
 // that fails after the write intent, at the latest on close, is uncertain.
-func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, profile *parser.Profile, plan *vchange.ExecutionPlan) outcome {
+func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, plan *change.Plan[*fabricdevice.Config]) outcome {
 	o := outcome{status: ChangeTargetFailed, code: "connection_failed"}
 	intent := false
 	err := r.dial(ctx, t, func(ctx context.Context, c Conversation) error {
-		o, intent = r.steps(ctx, c, tg, t, profile, plan)
+		o, intent = r.steps(ctx, c, tg, plan)
 		return nil
 	})
 	if err != nil && intent {
@@ -167,40 +173,61 @@ func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, pr
 // steps checks the live configuration against the plan, records the write
 // intent, writes and verifies by readback. It reports whether the intent
 // was recorded.
-func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, t access.Target, profile *parser.Profile, plan *vchange.ExecutionPlan) (outcome, bool) {
-	before, err := readConfiguration(ctx, c, t, profile)
+func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, plan *change.Plan[*fabricdevice.Config]) (outcome, bool) {
+	before, err := readConfiguration(ctx, c)
 	if err != nil {
 		return outcome{status: ChangeTargetFailed, code: "configuration_unreadable"}, false
 	}
-	if plan.CheckBefore(before) != nil {
+	ready, err := plan.Precheck(before)
+	if err != nil || ready != change.Ready {
 		return outcome{status: ChangeTargetFailed, code: "configuration_drift"}, false
 	}
-	if r.svc.db.WithContext(ctx).Model(&ChangeTarget{}).Where("id = ? AND status = ?", tg.ID, ChangeTargetRunning).
-		Update("attempted", true).Error != nil {
+	expected, err := simulatedPlan(plan, before)
+	if err != nil {
+		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, false
+	}
+	db := r.svc.db.WithContext(ctx)
+	held := db.Model(&access.Lease{}).Select("device_id").Where("holder = ? AND state = ? AND expires_at > ?", "fabric.change-target:"+strconv.FormatInt(tg.ID, 10), access.LeaseHeld, r.svc.now())
+	if !r.svc.cfg.ChangesEnabled {
+		return outcome{status: ChangeTargetFailed, code: "changes_disabled"}, false
+	}
+	active := db.Model(&Change{}).Select("id").Where("status = ? AND NOT cancel_requested AND approved_by IS NOT NULL AND window_start <= ? AND window_end > ?", ChangeRunning, r.svc.now(), r.svc.now())
+	intent := db.Model(&ChangeTarget{}).Where("id = ? AND status = ? AND NOT attempted AND device_id IN (?) AND change_id IN (?)", tg.ID, ChangeTargetRunning, held, active).Update("attempted", true)
+	if intent.Error != nil || intent.RowsAffected != 1 {
 		return outcome{status: ChangeTargetFailed, code: "intent_not_recorded"}, false
 	}
 	o := r.send(ctx, c, tg, plan)
 	if o.status != ChangeTargetSucceeded {
 		return o, true
 	}
-	after, err := readConfiguration(ctx, c, t, profile)
+	after, err := readConfiguration(ctx, c)
 	if err != nil {
 		return outcome{status: ChangeTargetUncertain, code: "readback_failed"}, true
 	}
-	if _, err := plan.CheckAfter(before, after); err != nil {
+	if fabricplan.Untouched(expected, after, nil) != nil {
 		return outcome{status: ChangeTargetUncertain, code: "verification_failed"}, true
 	}
 	return outcome{status: ChangeTargetSucceeded, verified: true}, true
 }
 
 // send writes the plan's commands and stores the receipts.
-func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan *vchange.ExecutionPlan) outcome {
-	script, err := connector.ParseScript(strings.Join(plan.Commands(), "\n"), "fabric-change")
+func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan *change.Plan[*fabricdevice.Config]) outcome {
+	script, err := access.ParseScript(strings.Join(commandTexts(plan.Commands()), "\n"))
 	if err != nil {
 		return outcome{status: ChangeTargetUncertain, code: "script_invalid"}
 	}
 	res, runErr := c.Execute(ctx, script)
-	written := r.receipts(ctx, tg.ID, res)
+	written, err := r.receipts(ctx, tg.ID, res)
+	if err != nil {
+		r.log.ErrorContext(ctx, "fabric change receipts not recorded", slog.Int64("target_id", tg.ID), slog.Any("error", err))
+		if written || runErr == nil {
+			return outcome{status: ChangeTargetUncertain, code: "receipts_not_recorded"}
+		}
+		return outcome{status: ChangeTargetFailed, code: "receipts_not_recorded"}
+	}
+	if runErr == nil && res.Accepted != len(script) {
+		return outcome{status: ChangeTargetUncertain, code: "receipts_incomplete"}
+	}
 	switch {
 	case runErr == nil:
 		return outcome{status: ChangeTargetSucceeded}
@@ -212,27 +239,32 @@ func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan
 
 // receipts stores one receipt per attempted command and reports whether
 // any byte reached the device. It outlives the task context.
-func (r *Runner) receipts(ctx context.Context, targetID int64, res connector.Result) bool {
+func (r *Runner) receipts(ctx context.Context, targetID int64, res access.Result) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	attempts := res.Attempts()
+	attempts := res.Attempts
 	rows := make([]Receipt, 0, len(attempts))
 	written := false
 	for i, a := range attempts {
-		out := a.Response().Raw()
+		out := a.Output
 		if len(out) > maxReceiptOutput {
 			out = strings.ToValidUTF8(out[:maxReceiptOutput], "")
 		}
-		written = written || a.Written() > 0
-		rows = append(rows, Receipt{TargetID: targetID, Step: i + 1, Command: a.Command().Text, Output: out,
-			Written: a.Written(), Complete: a.Complete(), CreatedAt: r.svc.now()})
+		written = written || a.Written > 0 || a.WriteUnconfirmed
+		rows = append(rows, Receipt{TargetID: targetID, Step: i + 1, Command: a.Command, Output: out,
+			Written: a.Written, WriteUnconfirmed: a.WriteUnconfirmed, Complete: a.Complete, CreatedAt: r.svc.now()})
 	}
-	if len(rows) > 0 {
-		if err := r.svc.db.WithContext(ctx).Create(&rows).Error; err != nil {
-			r.log.ErrorContext(ctx, "fabric change receipts not recorded", slog.Int64("target_id", targetID), slog.Any("error", err))
-		}
+	if len(rows) == 0 {
+		return written, nil
 	}
-	return written
+	stored := r.svc.db.WithContext(ctx).CreateInBatches(&rows, 500)
+	if stored.Error != nil {
+		return written, stored.Error
+	}
+	if stored.RowsAffected != int64(len(rows)) {
+		return written, fmt.Errorf("fabric: stored %d of %d receipts", stored.RowsAffected, len(rows))
+	}
+	return written, nil
 }
 
 // finishTarget records a target's outcome and settles its change.
@@ -298,27 +330,62 @@ func (r *Runner) recoverChanges(ctx context.Context) error {
 	return nil
 }
 
-// readConfiguration reads the live configuration through go-vxlan and
-// returns its record only when it is complete.
-func readConfiguration(ctx context.Context, s collect.Session, t access.Target, profile *parser.Profile) (vxlan.Record, error) {
-	snap, err := collect.CollectSession(ctx, s, collect.Request{
-		Target:     vxlan.Record{"host": hostOf(t.Device), "name": t.Device.Name, "model": t.Device.Model},
-		Profile:    profile,
-		Dimensions: []string{"configuration"},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("fabric: read configuration: %w", err)
+// decodePlan verifies both the stored plan checksum and the SDK envelope.
+func decodePlan(tg ChangeTarget) (*change.Plan[*fabricdevice.Config], error) {
+	body := []byte(tg.Plan)
+	if tg.PlanSHA256 != string(evidence.DigestOf(body)) {
+		return nil, change.ErrInvalid
 	}
-	o := snap.Dimensions["configuration"]
-	if !o.Complete() || len(o.Records) != 1 {
+	codec, err := fabricplan.Codec(nxos.Renderer{})
+	if err != nil {
+		return nil, err
+	}
+	p, err := codec.Decode(body)
+	if err != nil {
+		return nil, err
+	}
+	if p.Inverted() || string(p.Baseline()) != tg.ExpectedFingerprint ||
+		!slices.Equal(commandTexts(p.Commands()), tg.Commands) || !slices.Equal(commandTexts(p.Script().Rollback), tg.Rollback) {
+		return nil, change.ErrInvalid
+	}
+	return p, nil
+}
+
+// simulatedPlan proves the stored script still renders the typed operations,
+// and compares readback against the entire simulated configuration.
+func simulatedPlan(p *change.Plan[*fabricdevice.Config], before *fabricdevice.Config) (*fabricdevice.Config, error) {
+	cs, ok := fabricplan.ChangesetOf(p)
+	if !ok {
+		return nil, change.ErrInvalid
+	}
+	rendered, err := cs.Render(before)
+	if err != nil {
+		return nil, err
+	}
+	approved := p.Script()
+	if !slices.Equal(rendered.Commands, approved.Commands) || !slices.Equal(rendered.Rollback, approved.Rollback) {
+		return nil, change.ErrInvalid
+	}
+	ops := cs.Ops()
+	if err := fabricplan.Safe(before, ops); err != nil {
+		return nil, err
+	}
+	return fabricplan.Simulate(before, ops)
+}
+
+// readConfiguration obtains current typed NX-OS configuration evidence.
+func readConfiguration(ctx context.Context, s Conversation) (*fabricdevice.Config, error) {
+	var sw fabricdevice.Switch
+	o := readDimension(ctx, s, &sw, fabricdevice.DimConfig)
+	if !o.status.Complete() || sw.Config == nil {
 		return nil, errConfigurationUnreadable
 	}
-	return o.Records[0], nil
+	return sw.Config, nil
 }
 
 func errorCode(err error) string {
-	if ce, ok := errors.AsType[*connector.Error](err); ok && ce.Code != "" {
-		return ce.Code
+	if ce, ok := errors.AsType[*failure.Error](err); ok && ce.Code != "" {
+		return string(ce.Code)
 	}
 	if errors.Is(err, context.Canceled) {
 		return "cancelled"
