@@ -36,6 +36,7 @@ func (h *AdminHandler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.GET("/roles/:id", z.Require(PermRoleQuery), h.getRole)
 	r.POST("/roles", z.Require(PermRoleCreate), h.createRole)
 	r.PUT("/roles/:id", z.Require(PermRoleEdit), h.updateRole)
+	r.PUT("/roles/:id/permissions", z.Require(PermRoleEdit), h.setRolePermissions)
 	r.PUT("/roles/:id/status", z.Require(PermRoleEdit), h.setRoleStatus)
 	r.DELETE("/roles", z.Require(PermRoleRemove), h.deleteRoles)
 	r.GET("/permissions", z.Require(PermPermissionList), h.permissionTree)
@@ -189,6 +190,24 @@ func (h *AdminHandler) updateRole(c *gin.Context) {
 	}
 	v, err := h.roles.Update(c.Request.Context(), auth.Actor(c), id, in)
 	httpx.Respond(c, v, err)
+}
+
+type rolePermissionsRequest struct {
+	Permissions []string `json:"permissions" binding:"required,max=2000"`
+}
+
+func (h *AdminHandler) setRolePermissions(c *gin.Context) {
+	id, err := httpx.ParamID(c, "id")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	var req rolePermissionsRequest
+	if err := httpx.BindJSON(c, &req); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.Respond(c, nil, h.roles.SetPermissions(c.Request.Context(), id, req.Permissions))
 }
 
 func (h *AdminHandler) setRoleStatus(c *gin.Context) {

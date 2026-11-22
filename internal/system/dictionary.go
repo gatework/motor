@@ -2,6 +2,7 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -151,6 +152,19 @@ func (s *Dictionaries) Delete(ctx context.Context, ids []int64) error {
 		return fmt.Errorf("system: delete dictionaries: %w", err)
 	}
 	return nil
+}
+
+// Get returns one dictionary by ID.
+func (s *Dictionaries) Get(ctx context.Context, id int64) (Dictionary, error) {
+	var row Dictionary
+	err := s.db.WithContext(ctx).Take(&row, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Dictionary{}, ErrDictionaryNotFound
+	}
+	if err != nil {
+		return Dictionary{}, fmt.Errorf("system: get dictionary %d: %w", id, err)
+	}
+	return row, nil
 }
 
 // Entries returns every entry of a dictionary ordered by sort.
