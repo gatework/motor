@@ -105,7 +105,7 @@ func (s *Service) Get(ctx context.Context, id int64) (Device, error) {
 }
 
 // Update changes the operator-owned fields of a device. Setting a source
-// back to "auto" recomputes the field from the device name immediately.
+// back to "auto" recomputes the field from the discovered name or, when empty, the serial number.
 func (s *Service) Update(ctx context.Context, actor, id int64, in Update) (Device, error) {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var cur Device
@@ -115,17 +115,18 @@ func (s *Service) Update(ctx context.Context, actor, id int64, in Update) (Devic
 			}
 			return fmt.Errorf("device: load %d: %w", id, err)
 		}
+		matchName := identity(Facts{Name: cur.Name, Serial: cur.Serial})
 		groupID := in.GroupID
 		if in.GroupSource == SourceAuto {
 			groups, err := loadGroups(tx)
 			if err != nil {
 				return err
 			}
-			groupID = matchGroup(groups, identity(Facts{Name: cur.Name, Serial: cur.Serial}), cur.GroupID)
+			groupID = matchGroup(groups, matchName, cur.GroupID)
 		}
 		class := Classification{Role: in.Role, Type: in.Type}
 		if in.ClassificationSource == SourceAuto {
-			class = s.classifier.Classify(cur.Name)
+			class = s.classifier.Classify(matchName)
 		}
 		res := tx.Model(&Device{}).Where("id = ? AND version = ?", id, in.Version).Updates(map[string]any{
 			"group_id": groupID, "group_source": in.GroupSource,

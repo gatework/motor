@@ -30,7 +30,7 @@ func TestSyncer_KeepsManualFields(t *testing.T) {
 	}
 	src := fakeSource{facts: []device.Facts{
 		{IP: "10.1.0.1", Name: "SZX9-CSW01", Vendor: "huawei"},
-		{IP: "10.1.0.2", Name: "SHA-FW01", Vendor: "hillstone"},
+		{IP: "10.1.0.2", Serial: "SHA-FW01", Vendor: "hillstone"},
 	}}
 	s := device.NewSyncer(db, nil, src, nil)
 	run := func() {
@@ -69,6 +69,10 @@ func TestSyncer_KeepsManualFields(t *testing.T) {
 	}
 	if got.Role != "edge" || got.Status != device.StatusActive {
 		t.Fatalf("after resync = role %s status %s, want manual role kept", got.Role, got.Status)
+	}
+	got, err = svc.Update(ctx, 1, fw.ID, device.Update{Version: got.Version, GroupSource: device.SourceAuto, ClassificationSource: device.SourceAuto, Status: device.StatusActive})
+	if err != nil || got.Role != "firewall" || got.Type != "firewall" {
+		t.Fatalf("restore auto from serial = %+v, %v", got, err)
 	}
 	st, err := s.Status(ctx)
 	if err != nil || st.Status != device.SyncSucceeded || st.Updated != 2 || st.Imported != 0 {
