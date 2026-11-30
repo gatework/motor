@@ -262,6 +262,39 @@ func TestRunner_UnrecordedReceiptsQuarantine(t *testing.T) {
 	}
 }
 
+func TestRunner_UnrecordedTerminalOutcomeQuarantines(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	tg := f.queue(t, "d34c48b5-0215-42d8-b43d-e05128d85ebf")
+	if err := f.db.Exec("ALTER TABLE deployment_targets ADD CHECK (status <> 'succeeded')").Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := terminalResult(t, tg.Script, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	r := deploy.NewRunner(f.svc, f.leases, func(context.Context, access.Target) (deploy.Session, error) {
+		writes++
+		return session{result: result}, nil
+	}, slog.New(slog.DiscardHandler))
+	if err := r.RunTarget(t.Context(), tg.ID); err == nil {
+		t.Fatal("terminal commit failure was not reported")
+	}
+	if err := f.db.Take(&tg, tg.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if tg.Status != deploy.TargetUncertain || tg.ErrorCode != "outcome_not_recorded" || !tg.Attempted {
+		t.Fatalf("target = %+v", tg)
+	}
+	if err := f.leases.Acquire(t.Context(), tg.DeviceID, "probe", time.Minute); !errors.Is(err, access.ErrQuarantined) {
+		t.Fatalf("lease after failed terminal write = %v", err)
+	}
+	if err := r.RunTarget(t.Context(), tg.ID); err != nil || writes != 1 {
+		t.Fatalf("redelivery: opens=%d, err=%v", writes, err)
+	}
+}
+
 func TestRunner_LostLeaseDuringDial(t *testing.T) {
 	t.Parallel()
 	f := setup(t)

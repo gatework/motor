@@ -33,6 +33,7 @@ const maxTargetOutput = 4 << 20
 type Leaser interface {
 	Acquire(ctx context.Context, deviceID int64, holder string, ttl time.Duration) error
 	Release(ctx context.Context, deviceID int64, holder string, outcome access.Outcome, reason string) error
+	ReleaseWithResult(ctx context.Context, deviceID int64, holder string, outcome access.Outcome, reason string, record func(*gorm.DB) error) error
 }
 
 // Session runs a script on a connected device. *connector.Device
@@ -161,8 +162,7 @@ func (r *Runner) target(ctx context.Context, t *asynq.Task) error {
 	if err != nil || !ok {
 		return err
 	}
-	status, code, output := r.push(ctx, tg)
-	return r.finish(ctx, tg, status, code, output)
+	return r.push(ctx, tg)
 }
 
 // claim moves a pending target of a live deployment to running.
@@ -201,48 +201,34 @@ func (r *Runner) claim(ctx context.Context, id int64) (Target, bool, error) {
 	return tg, claimed, err
 }
 
-// push runs the script and returns the target's outcome. It never returns
-// an error: every failure is an outcome to record.
-func (r *Runner) push(ctx context.Context, tg Target) (TargetStatus, string, string) {
+// push records a terminal outcome before the device is made available again.
+func (r *Runner) push(ctx context.Context, tg Target) error {
 	if !r.svc.cfg.Enabled {
-		return TargetFailed, "deploy_disabled", ""
+		return r.finish(ctx, tg, TargetFailed, "deploy_disabled", "")
 	}
 	resolved, err := r.svc.resolver.Resolve(ctx, tg.DeviceID, access.ModeWrite)
 	if err != nil {
-		return TargetFailed, "device_not_ready", ""
+		return r.finish(ctx, tg, TargetFailed, "device_not_ready", "")
 	}
 	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile {
-		return TargetFailed, "device_changed", ""
+		return r.finish(ctx, tg, TargetFailed, "device_changed", "")
 	}
 	script, err := access.ParseScript(tg.Script)
 	if err != nil {
-		return TargetFailed, "script_invalid", ""
+		return r.finish(ctx, tg, TargetFailed, "script_invalid", "")
 	}
 	holder := "deploy.target:" + strconv.FormatInt(tg.ID, 10)
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.TargetTimeout+5*time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
-			return TargetFailed, "device_quarantined", ""
+			return r.finish(ctx, tg, TargetFailed, "device_quarantined", "")
 		}
-		return TargetFailed, "device_busy", ""
+		return r.finish(ctx, tg, TargetFailed, "device_busy", "")
 	}
 
 	status, code, output := r.write(ctx, tg, resolved, script, holder)
-	outcome := access.OutcomeKnown
-	if status == TargetUncertain {
-		outcome = access.OutcomeUncertain
-	}
-	if err := r.leases.Release(ctx, tg.DeviceID, holder, outcome, code); err != nil {
-		r.log.ErrorContext(ctx, "deploy lease release failed", slog.Int64("target_id", tg.ID), slog.Any("error", err))
-		if status == TargetSucceeded {
-			// The sweep took the lease, so the device is quarantined
-			// already; report the target the same way.
-			return TargetUncertain, "lease_lost", output
-		}
-	}
-	return status, code, output
+	return r.finishHeld(ctx, tg, holder, status, code, output)
 }
 
-// write opens the session, records the write intent and runs the script.
 func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, script access.Script, holder string) (TargetStatus, string, string) {
 	sess, err := r.dial(ctx, resolved)
 	if err != nil {
@@ -336,30 +322,6 @@ func (r *Runner) receipts(ctx context.Context, targetID int64, res access.Result
 		return tx.Model(&Target{}).Where("id = ?", targetID).Update("completed_steps", res.Accepted).Error
 	})
 	return s, err
-}
-
-// finish records the target's outcome and settles its deployment.
-func (r *Runner) finish(ctx context.Context, tg Target, status TargetStatus, code, output string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	now := r.svc.now()
-	return r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := r.svc.load(tx.Clauses(clause.Locking{Strength: "UPDATE"}), tg.DeploymentID); err != nil {
-			return err
-		}
-		q := tx.Model(&Target{}).Where("id = ? AND status = ?", tg.ID, TargetRunning)
-		if code == "worker_lost" {
-			// The worker may have recorded intent since the recovery scan.
-			q = q.Where("attempted = ?", tg.Attempted)
-		}
-		err := q.Updates(map[string]any{
-			"status": status, "error_code": code, "output": output, "finished_at": now,
-		}).Error
-		if err != nil {
-			return fmt.Errorf("deploy: finish target %d: %w", tg.ID, err)
-		}
-		return settle(tx, tg.DeploymentID, now)
-	})
 }
 
 // recover settles targets left running past their deadline: the worker

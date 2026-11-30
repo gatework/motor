@@ -7,6 +7,7 @@ import (
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/httpx"
+	"github.com/gatework/motor/internal/platform/page"
 )
 
 // Permission keys owned by access.
@@ -39,6 +40,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.PUT("/devices/:id/connection", z.Require(device.PermConnection), h.setConnection)
 	r.GET("/connection-profiles", z.Require(device.PermQuery), h.profiles)
 	r.GET("/leases", z.Require(PermLeaseList), h.list)
+	r.GET("/leases/:deviceId", z.Require(PermLeaseList), h.deviceLease)
 	r.POST("/leases/:deviceId/release", z.Require(PermLeaseRelease), h.release)
 }
 
@@ -82,5 +84,26 @@ func (h *Handler) release(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	httpx.Respond(c, nil, h.leases.ClearQuarantine(c.Request.Context(), id))
+	var in ReleaseInput
+	if err := httpx.BindJSON(c, &in); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	res, err := h.leases.ClearQuarantine(c.Request.Context(), auth.Actor(c), id, in)
+	httpx.Respond(c, res, err)
+}
+
+func (h *Handler) deviceLease(c *gin.Context) {
+	id, err := httpx.ParamID(c, "deviceId")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	var query page.Query
+	if err := httpx.BindQuery(c, &query); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	res, err := h.leases.History(c.Request.Context(), id, query)
+	httpx.Respond(c, res, err)
 }

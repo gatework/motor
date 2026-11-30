@@ -47,12 +47,13 @@ const (
 // Lease is exclusive permission for one piece of work to open sessions to
 // one device.
 type Lease struct {
-	DeviceID   int64      `json:"deviceId" gorm:"primaryKey"`
-	Holder     string     `json:"holder"`
-	State      LeaseState `json:"state"`
-	Reason     string     `json:"reason"`
-	AcquiredAt time.Time  `json:"acquiredAt"`
-	ExpiresAt  time.Time  `json:"expiresAt"`
+	DeviceID     int64      `json:"deviceId" gorm:"primaryKey"`
+	OccurrenceID string     `json:"occurrenceId" gorm:"type:uuid;default:gen_random_uuid()"`
+	Holder       string     `json:"holder"`
+	State        LeaseState `json:"state"`
+	Reason       string     `json:"reason"`
+	AcquiredAt   time.Time  `json:"acquiredAt"`
+	ExpiresAt    time.Time  `json:"expiresAt"`
 }
 
 // TableName implements gorm's tabler.
@@ -116,7 +117,24 @@ func (s *Leases) Release(ctx context.Context, deviceID int64, holder string, out
 	// Release must be recorded even when the work's context has ended.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	q := s.db.WithContext(ctx).Where("device_id = ? AND holder = ? AND state = ?", deviceID, holder, LeaseHeld)
+	return releaseLease(s.db.WithContext(ctx), deviceID, holder, outcome, reason)
+}
+
+// ReleaseWithResult records a device operation's terminal result and resolves
+// its lease in the same transaction. A failed record leaves the lease held.
+func (s *Leases) ReleaseWithResult(ctx context.Context, deviceID int64, holder string, outcome Outcome, reason string, record func(*gorm.DB) error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := record(tx); err != nil {
+			return err
+		}
+		return releaseLease(tx.Where("expires_at > ?", s.now()), deviceID, holder, outcome, reason)
+	})
+}
+
+func releaseLease(db *gorm.DB, deviceID int64, holder string, outcome Outcome, reason string) error {
+	q := db.Where("device_id = ? AND holder = ? AND state = ?", deviceID, holder, LeaseHeld)
 	var res *gorm.DB
 	if outcome == OutcomeUncertain {
 		res = q.Model(&Lease{}).Updates(map[string]any{"state": LeaseQuarantined, "reason": reason})
@@ -152,13 +170,6 @@ func (s *Leases) List(ctx context.Context) ([]Lease, error) {
 		out = []Lease{}
 	}
 	return out, nil
-}
-
-// ClearQuarantine releases a quarantined device after an operator has
-// checked it. Held leases are not affected.
-func (s *Leases) ClearQuarantine(ctx context.Context, deviceID int64) error {
-	res := s.db.WithContext(ctx).Where("device_id = ? AND state = ?", deviceID, LeaseQuarantined).Delete(&Lease{})
-	return database.Affected(res, ErrLeaseNotFound)
 }
 
 // LockFabric takes the fabric for holder until ttl passes. An expired lock

@@ -52,6 +52,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.POST("/deployments/:id/execute", z.Require(PermExecute), h.execute)
 	r.POST("/deployments/:id/cancel", z.Require(PermCancel), h.cancel)
 	r.POST("/deployments/:id/retry", z.Require(PermRetry), h.retry)
+	r.GET("/devices/:id/deployment-targets/:targetId", z.Require(PermQuery), h.deviceTarget)
 	r.GET("/deployments/:id/targets/:targetId", z.Require(PermQuery), h.target)
 }
 
@@ -162,5 +163,20 @@ func (h *Handler) target(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.Target(c.Request.Context(), id, tid)
+	httpx.Respond(c, res, err)
+}
+
+func (h *Handler) deviceTarget(c *gin.Context) {
+	deviceID, err := httpx.ParamID(c, "id")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	id, err := httpx.ParamID(c, "targetId")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	res, err := h.svc.TargetReference(c.Request.Context(), deviceID, id)
 	httpx.Respond(c, res, err)
 }

@@ -150,6 +150,19 @@ func (s *Service) Get(ctx context.Context, id int64) (Detail, error) {
 	return out, nil
 }
 
+// TargetReference locates the reviewed deployment from a device lease holder.
+func (s *Service) TargetReference(ctx context.Context, deviceID, targetID int64) (int64, error) {
+	var target Target
+	err := s.db.WithContext(ctx).Select("deployment_id").Take(&target, "id = ? AND device_id = ?", targetID, deviceID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, ErrTargetNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("deploy: device target %d: %w", targetID, err)
+	}
+	return target.DeploymentID, nil
+}
+
 // Target returns one target with its output and receipts.
 func (s *Service) Target(ctx context.Context, deploymentID, targetID int64) (TargetDetail, error) {
 	var out TargetDetail

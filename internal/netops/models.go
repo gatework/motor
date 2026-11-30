@@ -16,7 +16,7 @@ func Models() []any {
 	models := []any{
 		&device.Device{}, &device.Group{}, &device.SyncState{},
 		&circuit.Circuit{},
-		&access.ConnectionSetting{}, &access.Lease{}, &access.FabricLock{},
+		&access.ConnectionSetting{}, &access.Lease{}, &access.QuarantineRelease{}, &access.FabricLock{},
 		&diagnostic.Run{},
 		&deploy.Deployment{}, &deploy.Target{}, &deploy.Receipt{}, &deploy.Event{},
 		&wireless.Collection{}, &wireless.Coverage{}, &wireless.AccessPoint{},

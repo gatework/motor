@@ -2,6 +2,7 @@ package access_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
+	"github.com/gatework/motor/internal/platform/page"
 )
 
 func newDevice(t *testing.T, db *gorm.DB, ip string, status device.Status) device.Device {
@@ -44,14 +46,30 @@ func TestLeases_Lifecycle(t *testing.T) {
 	if err := l.Acquire(ctx, d.ID, "deploy.target:3", time.Minute); !errors.Is(err, access.ErrQuarantined) {
 		t.Fatalf("Acquire() on quarantine = %v, want ErrQuarantined", err)
 	}
-	if err := l.ClearQuarantine(ctx, d.ID); err != nil {
-		t.Fatal(err)
+	h, err := l.History(ctx, d.ID, page.Query{})
+	if err != nil || h.Lease == nil || h.Lease.OccurrenceID == "" {
+		t.Fatalf("lease history = %+v, %v", h, err)
 	}
-	if err := l.Acquire(ctx, d.ID, "deploy.target:3", time.Minute); err != nil {
+	review := access.ReleaseInput{OccurrenceID: h.Lease.OccurrenceID, Reason: "confirmed running configuration"}
+	if _, err := l.ClearQuarantine(ctx, 7, d.ID, access.ReleaseInput{OccurrenceID: review.OccurrenceID, Reason: "   "}); err == nil {
+		t.Fatal("accepted an empty verification")
+	}
+	receipt, err := l.ClearQuarantine(ctx, 7, d.ID, review)
+	if err != nil || receipt.ReleasedBy != 7 || receipt.QuarantineReason != "write_unconfirmed" || receipt.Reason != review.Reason {
+		t.Fatalf("quarantine receipt = %+v, %v", receipt, err)
+	}
+	if err := l.Acquire(ctx, d.ID, "deploy.target:1", time.Minute); err != nil {
 		t.Fatalf("Acquire() after clearing = %v", err)
 	}
-	if err := l.Release(ctx, d.ID, "deploy.target:3", access.OutcomeKnown, ""); err != nil {
+	if err := l.Release(ctx, d.ID, "deploy.target:1", access.OutcomeUncertain, "worker_lost"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := l.ClearQuarantine(ctx, 7, d.ID, review); !errors.Is(err, access.ErrQuarantineChanged) {
+		t.Fatalf("old release = %v", err)
+	}
+	h, err = l.History(ctx, d.ID, page.Query{})
+	if err != nil || h.Lease == nil || h.Lease.Holder != "deploy.target:1" || h.Lease.State != access.LeaseQuarantined || h.Releases.Count != 1 || h.Releases.List[0].ID != receipt.ID {
+		t.Fatalf("new quarantine and prior receipt = %+v, %v", h, err)
 	}
 }
 
@@ -95,10 +113,10 @@ func TestConnections_Readiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Profile != "huawei" || got.ProfileSource != "inferred" || !got.ReadReady || got.WriteReady {
+	if got.Profile != "huawei" || got.ProfileSource != "inferred" || !got.ReadReady || got.WriteReady || got.Reason != "" || got.WriteReason != access.ReasonDevicePending {
 		t.Fatalf("pending huawei = %+v", got)
 	}
-	if _, err := c.Resolve(ctx, pending.ID, access.ModeWrite); !errors.Is(err, access.ErrNotReady) {
+	if _, err := c.Resolve(ctx, pending.ID, access.ModeWrite); !errors.Is(err, access.ErrNotReady) || !strings.Contains(err.Error(), access.ReasonDevicePending) {
 		t.Fatalf("Resolve(write, pending) = %v, want ErrNotReady", err)
 	}
 	if _, err := c.Set(ctx, 1, pending.ID, access.ConnectionInput{Profile: "nope", Protocol: "ssh"}); !errors.Is(err, access.ErrUnknownProfile) {
@@ -114,7 +132,14 @@ func TestConnections_Readiness(t *testing.T) {
 
 	noCreds := access.NewConnections(db, devices, access.Config{})
 	got, err = noCreds.Effective(ctx, pending.ID)
-	if err != nil || got.Reason != access.ReasonCredentialsMissing {
+	if err != nil || got.Reason != access.ReasonCredentialsMissing || got.WriteReason != got.Reason {
 		t.Fatalf("without credentials = %+v, %v", got, err)
+	}
+	if _, err := devices.Update(ctx, 1, pending.ID, device.Update{Version: pending.Version,
+		GroupSource: device.SourceAuto, ClassificationSource: device.SourceAuto, Status: device.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Resolve(ctx, pending.ID, access.ModeWrite); err != nil {
+		t.Fatalf("Resolve(write, activated) = %v", err)
 	}
 }

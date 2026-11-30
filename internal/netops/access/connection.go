@@ -36,6 +36,7 @@ const (
 // Readiness reasons, in the order they are checked.
 const (
 	ReasonDeviceUnavailable  = "device_unavailable"
+	ReasonDevicePending      = "device_pending"
 	ReasonProfileUnknown     = "profile_unknown"
 	ReasonAddressInvalid     = "address_invalid"
 	ReasonCredentialsMissing = "credentials_missing"
@@ -84,6 +85,7 @@ type Connection struct {
 	ReadReady       bool   `json:"readReady"`
 	WriteReady      bool   `json:"writeReady"`
 	Reason          string `json:"reason"`
+	WriteReason     string `json:"writeReason"`
 }
 
 // ConnectionInput changes a device's connection override. An empty profile
@@ -141,6 +143,30 @@ func (s *Connections) Effective(ctx context.Context, deviceID int64) (Connection
 	return s.effective(d, setting), nil
 }
 
+// ForDevices evaluates readiness for an inventory page with one settings query.
+func (s *Connections) ForDevices(ctx context.Context, devices []device.Device) (map[int64]Connection, error) {
+	out := make(map[int64]Connection, len(devices))
+	if len(devices) == 0 {
+		return out, nil
+	}
+	ids := make([]int64, len(devices))
+	for i, d := range devices {
+		ids[i] = d.ID
+	}
+	var settings []ConnectionSetting
+	if err := s.db.WithContext(ctx).Where("device_id IN ?", ids).Find(&settings).Error; err != nil {
+		return nil, fmt.Errorf("access: load device connections: %w", err)
+	}
+	byDevice := make(map[int64]*ConnectionSetting, len(settings))
+	for i := range settings {
+		byDevice[settings[i].DeviceID] = &settings[i]
+	}
+	for _, d := range devices {
+		out[d.ID] = s.effective(d, byDevice[d.ID])
+	}
+	return out, nil
+}
+
 // Set stores a device's connection override, checking its version (0 when
 // no override exists yet).
 func (s *Connections) Set(ctx context.Context, actor, deviceID int64, in ConnectionInput) (Connection, error) {
@@ -185,12 +211,12 @@ func (s *Connections) Resolve(ctx context.Context, deviceID int64, mode Mode) (T
 		return Target{}, err
 	}
 	c := s.effective(d, setting)
-	ready := c.ReadReady
+	ready, reason := c.ReadReady, c.Reason
 	if mode == ModeWrite {
-		ready = c.WriteReady
+		ready, reason = c.WriteReady, c.WriteReason
 	}
 	if !ready {
-		return Target{}, ErrNotReady.WithMessage("设备尚不具备连接条件: " + c.Reason)
+		return Target{}, ErrNotReady.WithMessage("设备尚不具备连接条件: " + reason)
 	}
 	cred := s.credentials(c.Profile)
 	return Target{
@@ -232,10 +258,11 @@ func (s *Connections) effective(d device.Device, setting *ConnectionSetting) Con
 		c.Profile, c.ProfileSource = c.InferredProfile, "inferred"
 	}
 	c.Reason = s.reason(d, c)
-	c.ReadReady = c.Reason == "" && (d.Status == device.StatusActive || d.Status == device.StatusPending)
-	c.WriteReady = c.Reason == "" && d.Status == device.StatusActive
-	if c.Reason == "" && !c.ReadReady {
-		c.Reason = ReasonDeviceUnavailable
+	c.ReadReady = c.Reason == ""
+	c.WriteReady = c.ReadReady && d.Status == device.StatusActive
+	c.WriteReason = c.Reason
+	if c.ReadReady && !c.WriteReady {
+		c.WriteReason = ReasonDevicePending
 	}
 	return c
 }

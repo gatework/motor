@@ -9,6 +9,7 @@ import (
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/deploy"
 	"github.com/gatework/motor/internal/netops/device"
+	"github.com/gatework/motor/internal/netops/fabric"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/httpx"
@@ -21,10 +22,12 @@ type capability struct {
 }
 
 type deviceCapabilities struct {
-	DeviceID      int64        `json:"deviceId"`
-	Profile       string       `json:"profile"`
-	ProfileSource string       `json:"profileSource"`
-	Actions       []capability `json:"actions"`
+	DeviceID      int64             `json:"deviceId"`
+	Profile       string            `json:"profile"`
+	ProfileSource string            `json:"profileSource"`
+	Connection    access.Connection `json:"connection"`
+	FabricID      *int64            `json:"fabricId,omitempty"`
+	Actions       []capability      `json:"actions"`
 }
 
 func (n *Module) capabilities(guard *authz.Guard) gin.HandlerFunc {
@@ -48,10 +51,7 @@ func (n *Module) deviceCapabilities(ctx context.Context, guard *authz.Guard, act
 	if err := n.db.WithContext(ctx).Model(&access.Lease{}).Where("device_id = ?", id).Select("state").Limit(1).Find(&lease).Error; err != nil {
 		return deviceCapabilities{}, fmt.Errorf("netops: device lease: %w", err)
 	}
-	reason := conn.Reason
-	if !conn.WriteReady && reason == "" {
-		reason = access.ReasonDeviceUnavailable
-	}
+	reason := conn.WriteReason
 	if !n.deployEnabled {
 		reason = "deploy_disabled"
 	} else if lease.State == access.LeaseQuarantined {
@@ -73,5 +73,17 @@ func (n *Module) deviceCapabilities(ctx context.Context, guard *authz.Guard, act
 			actions = append(actions, capability{Action: item.action, Available: item.reason == "", Reason: item.reason})
 		}
 	}
-	return deviceCapabilities{DeviceID: id, Profile: conn.Profile, ProfileSource: conn.ProfileSource, Actions: actions}, nil
+	out := deviceCapabilities{DeviceID: id, Profile: conn.Profile, ProfileSource: conn.ProfileSource, Connection: conn, Actions: actions}
+	allowed, err := guard.Allowed(ctx, actor, fabric.PermQuery)
+	if err != nil {
+		return deviceCapabilities{}, err
+	}
+	if allowed {
+		var member fabric.Member
+		if err := n.db.WithContext(ctx).Where("device_id = ?", id).Select("fabric_id").Limit(1).Find(&member).Error; err != nil {
+			return deviceCapabilities{}, fmt.Errorf("netops: device fabric: %w", err)
+		}
+		out.FabricID = member.FabricID
+	}
+	return out, nil
 }
