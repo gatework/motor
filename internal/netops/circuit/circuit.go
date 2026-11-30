@@ -26,6 +26,7 @@ var (
 	ErrTerminated        = apperr.New(apperr.KindConflict, "circuit.terminated", "已终止的专线不能恢复")
 	ErrNotPlanned        = apperr.New(apperr.KindConflict, "circuit.not_planned", "只能删除规划中的专线")
 	ErrBinding           = apperr.New(apperr.KindInvalid, "circuit.binding_invalid", "Zabbix 监控项不属于所选主机或不是速率监控项")
+	ErrContractDates     = apperr.New(apperr.KindInvalid, "circuit.contract_dates_invalid", "到期日期不能早于开通日期")
 	ErrPeriod            = apperr.New(apperr.KindInvalid, "circuit.period_invalid", "不支持的时间范围")
 	ErrZabbixOff         = apperr.New(apperr.KindUnavailable, "circuit.zabbix_not_configured", "未配置 Zabbix")
 	ErrZabbixUnavailable = apperr.New(apperr.KindUnavailable, "circuit.zabbix_unavailable", "Zabbix 暂不可用")
@@ -238,6 +239,9 @@ func (s *Service) filtered(ctx context.Context, f Filter) *gorm.DB {
 // are verified only when they change, so an outage does not block editing
 // unrelated fields.
 func (s *Service) validate(ctx context.Context, in Input, cur *Circuit) error {
+	if in.InstalledOn != nil && in.ExpiresOn != nil && in.ExpiresOn.Before(in.InstalledOn.Time) {
+		return ErrContractDates
+	}
 	if in.A.DeviceID != nil && in.Z.DeviceID != nil && *in.A.DeviceID == *in.Z.DeviceID {
 		return ErrSameDevice
 	}

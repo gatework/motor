@@ -44,6 +44,7 @@ const (
 	StateOK          = "ok"
 	StateEmpty       = "empty"
 	StateUnavailable = "unavailable"
+	StateUnbound     = "unbound"
 )
 
 // Traffic reads both directions at both ends. One series failing marks
@@ -76,12 +77,14 @@ func (s *Service) Traffic(ctx context.Context, id int64, period string) (Traffic
 		e    Endpoint
 	}{{"a", c.A}, {"z", c.Z}} {
 		for _, dir := range []struct{ name, item string }{{"in", end.e.ZabbixInItem}, {"out", end.e.ZabbixOutItem}} {
-			if dir.item == "" {
-				continue
-			}
 			sr := Series{
 				Side: end.side, Direction: dir.name, HostID: end.e.ZabbixHostID, ItemID: dir.item,
 				Interface: end.e.Interface, Mode: mode, Points: []zabbix.TrafficPoint{},
+			}
+			if dir.item == "" {
+				sr.State = StateUnbound
+				out.Series = append(out.Series, sr)
+				continue
 			}
 			ts, err := s.metrics.Traffic(ctx, zabbix.TrafficQuery{
 				HostID: sr.HostID, ItemID: sr.ItemID, From: out.From, Till: out.Till, UseTrends: mode == "trend",
@@ -89,7 +92,7 @@ func (s *Service) Traffic(ctx context.Context, id int64, period string) (Traffic
 			switch {
 			case err != nil:
 				sr.State = StateUnavailable
-			case len(ts.Points) == 0:
+			case ts.SampleCount == 0:
 				sr.State = StateEmpty
 			default:
 				sr.State = StateOK
