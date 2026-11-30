@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Motor network operator API
   version: 1.0.0
-  description: Cross-domain activity, device capabilities, configuration comparison and deployment approval. Domain resource endpoints are listed in capabilities.md.
+  description: Operator activity, readiness, approval, evidence and recovery. The complete resource inventory is in capabilities.md.
 servers:
   - url: /api/v1/netops
 security:
@@ -110,6 +110,137 @@ paths:
                                 action: {enum: [editInventory,configureConnection,prepareDeployment]}
                                 available: {type: boolean}
                                 reason: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /leases/{deviceId}/release:
+    parameters:
+      - {name: deviceId, in: path, required: true, schema: {type: integer, minimum: 1}}
+    post:
+      operationId: releaseQuarantine
+      description: Requires network:lease:release. The occurrence must still be quarantined on this device.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [occurrenceId, reason]
+              properties:
+                occurrenceId: {type: string, format: uuid}
+                reason: {type: string, minLength: 1, maxLength: 1000}
+      responses:
+        '200': {description: Durable release receipt with the occurrence, previous holder and cause, operator, reason and release time}
+        '409': {description: The displayed occurrence is no longer the current quarantine}
+        default: {$ref: '#/components/responses/Failure'}
+  /firewalls/appliances:
+    get:
+      operationId: listFirewallAppliances
+      description: Requires network:firewall:list. Each row includes its physical identity, connection readiness and historical and live member instances.
+      parameters:
+        - {name: pageIndex, in: query, schema: {type: integer, minimum: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+        - {name: deviceId, in: query, schema: {type: integer}}
+        - {name: clusterId, in: query, schema: {type: integer}}
+        - {name: groupId, in: query, schema: {type: integer}}
+        - {name: keyword, in: query, schema: {type: string}}
+        - {name: vendor, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string, enum: [discovered, managed, ignored, retired]}}
+      responses:
+        '200': {description: Page of appliances with readiness, role observations and instance evidence}
+        default: {$ref: '#/components/responses/Failure'}
+  /firewalls/appliances/onboard:
+    post:
+      operationId: onboardFirewallAppliances
+      description: Requires network:firewall:onboard. First capture is a separate authorized collection using the returned instance IDs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clusters]
+              properties:
+                domainId: {type: integer, minimum: 0}
+                clusters:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [applianceIds]
+                    properties:
+                      name: {type: string, maxLength: 120}
+                      vendor: {type: string, enum: [hillstone, paloalto]}
+                      applianceIds: {type: array, minItems: 1, maxItems: 8, items: {type: integer, minimum: 1}}
+                      activeApplianceId: {type: integer, minimum: 0, description: Zero leaves an HA group unconfirmed}
+      responses:
+        '200': {description: Created clusters and member instance IDs}
+        default: {$ref: '#/components/responses/Failure'}
+  /firewalls/clusters/{id}/switchover:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      operationId: confirmFirewallRepresentative
+      description: Requires network:firewall:onboard. Records an operator's selection at the cluster version. No commands are sent to a device.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, activeApplianceId]
+              properties:
+                version: {type: integer, minimum: 1}
+                activeApplianceId: {type: integer, minimum: 1}
+      responses:
+        '200': {description: Updated cluster with selected member, confirmation receipt and independent role observations}
+        '409': {description: The cluster changed or a device lease is held}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/{id}/segments:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      operationId: getFabricSegments
+      description: Requires network:fabric:query. Known differences take precedence over missing evidence.
+      responses:
+        '200':
+          description: Matrix with coverage for each device and a three-valued result for each VNI
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          devices:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                deviceId: {type: integer}
+                                complete: {type: boolean}
+                          segments:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                vni: {type: integer}
+                                consistent: {type: [boolean, 'null']}
+                                cells: {type: array, items: {type: object}}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/{id}/findings:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      operationId: listFabricFindings
+      parameters:
+        - {name: assessmentId, in: query, schema: {type: integer, minimum: 1}}
+        - {name: findingId, in: query, schema: {type: integer, minimum: 1}}
+        - {name: pageIndex, in: query, schema: {type: integer, minimum: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
+      responses:
+        '200': {description: Page of findings scoped to this fabric}
         default: {$ref: '#/components/responses/Failure'}
   /configurations/compare:
     post:

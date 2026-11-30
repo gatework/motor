@@ -70,7 +70,7 @@ rules become permission keys; GET-for-write disappears.
 | Legacy | New | Permission | Status |
 |---|---|---|---|
 | `network-delivery/devices/:id/connection`, `network-firewall/devices/:id/connection` | `GET/PUT devices/:id/connection`, `GET connection-profiles` | `network:device:{query,connection}` | done |
-| lease quarantine cleared by SQL | `GET leases`, `POST leases/:deviceId/release`; periodic task `access:sweep` | `network:lease:{list,release}` | done |
+| lease quarantine cleared by SQL | `GET leases`, `GET leases/:deviceId` (lease and paginated release receipts), `POST leases/:deviceId/release` with occurrence ID and investigation reason; periodic task `access:sweep` | `network:lease:{list,release}` | done |
 
 ## Diagnostics (diagnostic) — phase 4
 
@@ -91,19 +91,21 @@ rules become permission keys; GET-for-write disappears.
 
 ## Firewall (firewall) — phase 5
 
-Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collect}`. Online collection and backup imports share the registered device instance and its current snapshot. Convergence and migration use a pinned complete snapshot and produce review artifacts.
+Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collect,onboard}`. Online collection and backup imports share the registered device instance and its current snapshot. Convergence and migration use a pinned complete snapshot and produce review artifacts.
 
 | Area | New | Status |
 |---|---|---|
 | Inventory | `firewalls/options`, `firewalls/domains` (+POST, PUT/DELETE `:id?version=`), `firewalls/instances` (+POST, `:id`, PUT/DELETE), `instances/:id/{settings,coverage}` | done |
+| Physical inventory | `GET firewalls/appliances` filters by device, group, vendor, cluster, state and keyword. Each row carries connection readiness, current and archived instances. `POST appliances/discover`, `appliances/onboard`, `appliances/:id/{ignore,restore,offboard}` require onboarding permission. | done |
+| HA representation | `GET firewalls/clusters[/:id]`, `PUT clusters/:id`, `POST clusters/:id/{members,switchover}`. The cluster domain is the default for new contexts. A switchover records actor, time, member and version. | done |
 | Collection | `firewalls/collections` (+POST `{requestKey, kind: login_test|capture, instanceIds}`), `collections/:id`, `collections/:id/cancel` → task `firewall:collect` | done |
 | Import | `firewalls/instances/:id/imports` (+POST), `imports/:id`, `imports/:id/cancel` → task `firewall:import` | done |
 | Snapshot browse | `instances/:id/snapshots`, `snapshots/:id`, `snapshots/:id/objects/:kind`, `objects/:id`, `objects/:id/references` | done |
 | Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id`, `analyses/:id/cancel` → task `firewall:analyze` | done |
 | Design | `drafts` (+`:id`, `:id/reanalyze`, `:id/cancel`) → task `firewall:design` | done |
-| Recovery | periodic `firewall:recover` | done |
-| Legacy `devices`, `devices/:id/connection` | now `devices` and `devices/:id/connection` | moved to device/access |
-| Device registration and zone bindings | `POST firewalls/instances` with `managementIp`, `name`, `vendor` and optional `cluster` and `clusterRole`. Reuses inventory by IP. `PUT firewalls/instances/:id/settings` sets `zoneBindings`. | done |
+| Recovery | periodic `firewall:discover` and `firewall:recover` | done |
+| Physical connection settings | Readiness is included in the appliance page. Overrides use `PUT devices/:id/connection` with the device connection permission. | done |
+| Device registration and zone bindings | `POST firewalls/instances` accepts an offline source or a member context. Creating a new physical registration by management IP additionally requires onboarding permission. `PUT instances/:id` moves the logical context. `PUT instances/:id/settings` changes its protection scope across live members. | done |
 | Convergence and migration | `GET/POST firewalls/snapshots/:id/lifecycle`, `GET firewalls/lifecycle/:id`, `POST firewalls/lifecycle/:id/cancel` | done |
 
 ## Fabric (fabric) — phase 6
@@ -133,15 +135,20 @@ Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export
 | Export | `wireless/controllers/:id/exports/:kind` (aps, radios, bsses, clients; CSV) | done |
 | Lookups | `wireless/groups`, `wireless/switches` | done |
 
+Controller lists return `accessPoints`, `onlineAccessPoints`, `clients`, `lastCollection`, `apCoverage` and `clientCoverage`. Client locations include the observation time and coverage for that controller. The H3C unblock operation rechecks identity, current observation, connection and blacklist through its approved deployment. Disconnect and block produce manual review instructions.
+
 ## Background work
 
 | Legacy worker | New |
 |---|---|
 | inventory sync worker (DB claim) | task `device:sync`, unique per process |
 | delivery runner (DB claim + device lease) | task `deploy:target` on queue `critical` |
-| firewall offline worker, collection worker | tasks `firewall:{import,collect,analyze,design,lifecycle}`, periodic `firewall:recover` |
+| firewall offline worker, collection worker | tasks `firewall:{import,collect,analyze,design,lifecycle}`, periodic `firewall:discover` and `firewall:recover` |
 | fabric worker (schedule + collection + change) | tasks `fabric:{collect,change}`, periodic `fabric:{schedule,recover}` |
 | wireless worker | task `wireless:collect`, periodic `wireless:{schedule,recover}` |
 | cron scheduler with DB leader lease | asynq scheduler with `PeriodicTaskConfigProvider` over `job` |
 | per-module lease sweeps | periodic task `access:sweep` |
 | Redis-stream audit queue | synchronous insert (operation log) or task `audit:write` |
+
+
+Detailed operator workflows, failure evidence, acceptance criteria and hardware verification scope are in [网络运维五域审查](netops-operations-review.md).

@@ -537,6 +537,11 @@
     "name": "采集配置"
   },
   {
+    "key": "network:firewall:onboard",
+    "parent": "network:firewall",
+    "name": "纳管与主备"
+  },
+  {
     "key": "network:run",
     "parent": "network",
     "name": "运行记录"
