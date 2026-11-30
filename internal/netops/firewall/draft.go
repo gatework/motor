@@ -16,8 +16,7 @@ import (
 	"github.com/gatework/firemon/design"
 	"github.com/gatework/firemon/query"
 	"github.com/gatework/firemon/traffic"
-	"github.com/gatework/firemon/vendors/hillstone"
-	"github.com/gatework/firemon/vendors/paloalto"
+	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -331,11 +330,11 @@ func designRows(ctx context.Context, rows []RowResult, gaps []designInput, inv *
 }
 func planGaps(ctx context.Context, dev *DraftDevice, base *fm.Firewall, gaps []designInput, at time.Time) error {
 	current := base
-	opts := design.Options{Now: func() time.Time { return at }, Capabilities: hillstone.Capabilities()}
-	if base.Vendor() == fm.VendorPaloAlto {
-		opts.Naming = paloalto.Naming()
-		opts.Capabilities = paloalto.Capabilities()
+	p, err := platformOf(base.Vendor(), parse.Limits{})
+	if err != nil {
+		return err
 	}
+	opts := design.Options{Now: func() time.Time { return at }, Naming: p.Naming, Capabilities: p.Capabilities}
 	var plans []*design.Plan
 	var intents []design.Intent
 	for _, g := range gaps {
@@ -388,16 +387,11 @@ func planGaps(ctx context.Context, dev *DraftDevice, base *fm.Firewall, gaps []d
 }
 
 func renderPlan(vendor fm.Vendor, plan *design.Plan) (design.Script, error) {
-	switch vendor {
-	case fm.VendorHillstone:
-		return (hillstone.Renderer{}).Render(plan)
-	case fm.VendorPaloAlto:
-		return (paloalto.Renderer{}).Render(plan)
-	case fm.VendorUnset:
-		return design.Script{}, ErrVendor
-	default:
-		return design.Script{}, ErrVendor
+	p, err := platformOf(vendor, parse.Limits{})
+	if err != nil {
+		return design.Script{}, err
 	}
+	return p.Render(plan)
 }
 
 func parseDesignGap(g designInput) (design.Intent, DraftGap, error) {

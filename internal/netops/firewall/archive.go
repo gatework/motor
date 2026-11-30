@@ -23,6 +23,7 @@ type archivedSource struct {
 	Vendor   string `json:"vendor"`
 	Complete bool   `json:"complete"`
 	Text     string `json:"text"`
+	Context  string `json:"context,omitempty"`
 }
 
 func openArchive(root string, maxBytes int) (*snapshotArchive, error) {
@@ -34,7 +35,7 @@ func openArchive(root string, maxBytes int) (*snapshotArchive, error) {
 }
 func digest(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 func (a *snapshotArchive) Archive(ctx context.Context, p publication) (string, error) {
-	b, err := json.Marshal(archivedSource{fm.ModelVersion, p.inst.Vendor, p.complete, p.text})
+	b, err := json.Marshal(archivedSource{Model: fm.ModelVersion, Vendor: p.inst.Vendor, Complete: p.complete, Text: p.text, Context: p.inst.Context})
 	if err != nil {
 		return "", fmt.Errorf("firewall: encode source: %w", err)
 	}
@@ -65,5 +66,5 @@ func (a *snapshotArchive) Load(ctx context.Context, revision string) (*fm.Firewa
 	if raw.Model != fm.ModelVersion {
 		return nil, errors.New("firewall: snapshot model changed; collect again")
 	}
-	return parseConfig(ctx, Instance{Vendor: raw.Vendor}, raw.Text, a.maxBytes)
+	return parseConfig(ctx, Instance{Vendor: raw.Vendor, Context: raw.Context}, raw.Text, a.maxBytes)
 }

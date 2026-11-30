@@ -19,13 +19,15 @@ const (
 	PermEdit    = "network:firewall:edit"    // domains, instances, protection settings
 	PermDesign  = "network:firewall:design"  // design drafts
 	PermCollect = "network:firewall:collect" // log in to and capture from devices
+	PermOnboard = "network:firewall:onboard" // discover and onboard appliances, clusters and switchovers
 )
 
 // Permissions returns the permission tree nodes firewall declares.
 func Permissions() []authz.Permission {
 	return authz.Resource("network", "network:firewall", "防火墙", 6,
 		authz.ActionList, authz.Action{Name: "query", Label: "策略查询"}, authz.Action{Name: "import", Label: "导入配置"},
-		authz.ActionEdit, authz.Action{Name: "design", Label: "策略设计"}, authz.Action{Name: "collect", Label: "采集配置"})
+		authz.ActionEdit, authz.Action{Name: "design", Label: "策略设计"}, authz.Action{Name: "collect", Label: "采集配置"},
+		authz.Action{Name: "onboard", Label: "纳管与主备"})
 }
 
 // Handler serves the firewall API.
@@ -48,7 +50,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.DELETE("/firewalls/domains/:id", edit, h.deleteDomain)
 
 	r.GET("/firewalls/instances", list, h.instances)
-	r.POST("/firewalls/instances", edit, h.createInstance)
+	r.POST("/firewalls/instances", edit, h.createInstance(z))
 	r.GET("/firewalls/instances/:id", list, h.instance)
 	r.PUT("/firewalls/instances/:id", edit, h.updateInstance)
 	r.DELETE("/firewalls/instances/:id", edit, h.deleteInstance)
@@ -72,6 +74,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.GET("/firewalls/objects/:id", list, h.object)
 	r.GET("/firewalls/objects/:id/references", list, h.references)
 
+	h.registerAppliances(r, z)
 	h.registerQuery(r, z)
 	h.registerLifecycle(r, z)
 }
@@ -162,11 +165,20 @@ func (h *Handler) instances(c *gin.Context) { listBy(c, h.svc.Instances) }
 
 func (h *Handler) instance(c *gin.Context) { byID(c, h.svc.Instance) }
 
-func (h *Handler) createInstance(c *gin.Context) {
-	actor := auth.Actor(c)
-	create(c, func(ctx context.Context, in InstanceInput) (Instance, error) {
-		return h.svc.CreateInstance(ctx, actor, in)
-	})
+func (h *Handler) createInstance(z *authz.Guard) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		actor := auth.Actor(c)
+		create(c, func(ctx context.Context, in InstanceInput) (Instance, error) {
+			if in.DeviceID > 0 || in.ManagementIP != "" {
+				allowed, err := z.Allowed(ctx, actor, PermOnboard)
+				if err != nil {
+					return Instance{}, err
+				}
+				in.onlyManaged = !allowed
+			}
+			return h.svc.CreateInstance(ctx, actor, in)
+		})
+	}
 }
 
 func (h *Handler) updateInstance(c *gin.Context) {

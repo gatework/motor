@@ -27,8 +27,12 @@ func (s *Service) CreateImport(ctx context.Context, actor, instanceID int64, in 
 	if len(in.Text) > s.cfg.MaxConfigBytes {
 		return Import{}, ErrConfigTooLarge
 	}
-	if _, err := s.instance(ctx, s.db, instanceID); err != nil {
+	inst, err := s.instance(ctx, s.db, instanceID)
+	if err != nil {
 		return Import{}, err
+	}
+	if inst.ArchivedAt != nil {
+		return Import{}, ErrArchived
 	}
 	hash := hashOf(struct {
 		Instance int64

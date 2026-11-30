@@ -17,11 +17,12 @@ import (
 
 // Task types.
 const (
-	TypeImport  = "firewall:import"  // parse an uploaded configuration
-	TypeCollect = "firewall:collect" // log in to, or capture from, one firewall
-	TypeAnalyze = "firewall:analyze" // evaluate an access request
-	TypeDesign  = "firewall:design"  // design a policy change from an analysis
-	TypeRecover = "firewall:recover" // settle work whose worker vanished
+	TypeImport   = "firewall:import"   // parse an uploaded configuration
+	TypeCollect  = "firewall:collect"  // log in to, or capture from, one firewall
+	TypeAnalyze  = "firewall:analyze"  // evaluate an access request
+	TypeDesign   = "firewall:design"   // design a policy change from an analysis
+	TypeRecover  = "firewall:recover"  // settle work whose worker vanished
+	TypeDiscover = "firewall:discover" // record the inventory's firewalls as appliances
 )
 
 // collectRetries bounds retries of a read-only collection whose device was
@@ -48,6 +49,11 @@ type Leaser interface {
 type Session interface {
 	// RunningConfig returns the running configuration text.
 	RunningConfig(ctx context.Context) (string, error)
+	// Prompt is the device prompt, which shows the HA role on most HA
+	// members.
+	Prompt() string
+	// ReadCommand runs a read-only command and returns its output.
+	ReadCommand(ctx context.Context, cmd string) (string, error)
 	Close() error
 }
 
@@ -70,6 +76,12 @@ type deviceSession struct{ d *access.Session }
 
 func (s deviceSession) RunningConfig(ctx context.Context) (string, error) {
 	return s.d.Config(ctx)
+}
+
+func (s deviceSession) Prompt() string { return s.d.Prompt() }
+
+func (s deviceSession) ReadCommand(ctx context.Context, cmd string) (string, error) {
+	return s.d.ReadCommand(ctx, cmd)
 }
 
 func (s deviceSession) Close() error { return s.d.Close() }
@@ -104,15 +116,33 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(TypeDesign, r.designTask)
 	mux.HandleFunc(typeLifecycle, r.lifecycleTask)
 	mux.HandleFunc(TypeRecover, r.recover)
+	mux.HandleFunc(TypeDiscover, r.discoverTask)
 }
 
-// Schedule returns the periodic recovery entry.
+// Schedule returns the periodic entries: recovery, and discovery of the
+// firewalls the device inventory holds.
 func (r *Runner) Schedule() []*asynq.PeriodicTaskConfig {
 	return []*asynq.PeriodicTaskConfig{{
 		Cronspec: "@every 1m",
 		Task:     asynq.NewTask(TypeRecover, nil),
 		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(50 * time.Second)},
+	}, {
+		Cronspec: "@every 5m",
+		Task:     asynq.NewTask(TypeDiscover, nil),
+		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(4 * time.Minute)},
 	}}
+}
+
+// discoverTask records the inventory's firewalls as appliances.
+func (r *Runner) discoverTask(ctx context.Context, _ *asynq.Task) error {
+	res, err := r.svc.Discover(ctx)
+	if err != nil {
+		return err
+	}
+	if res.Added+res.Removed > 0 {
+		r.log.InfoContext(ctx, "firewall discovery", slog.Int("added", res.Added), slog.Int("updated", res.Updated), slog.Int("removed", res.Removed))
+	}
+	return nil
 }
 
 func decode(t *asynq.Task) (int64, error) {

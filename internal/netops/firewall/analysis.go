@@ -102,14 +102,14 @@ func (s *Service) stale(ctx context.Context, domainID int64, raw json.RawMessage
 		return false, nil
 	}
 	var basis inventoryBasis
-	if err := json.Unmarshal(raw, &basis); err != nil || basis.Versions == nil {
+	if err := json.Unmarshal(raw, &basis); err != nil || basis.Versions == nil || basis.Contexts == nil {
 		return true, nil //nolint:nilerr // an unreadable basis cannot be trusted as current
 	}
 	now, err := s.currentBasis(ctx, domainID)
 	if err != nil {
 		return false, err
 	}
-	return !maps.Equal(basis.Snapshots, now.Snapshots) || !maps.Equal(basis.Versions, now.Versions), nil
+	return !maps.Equal(basis.Snapshots, now.Snapshots) || !maps.Equal(basis.Versions, now.Versions) || !maps.Equal(basis.Contexts, now.Contexts) || !maps.Equal(basis.Unavailable, now.Unavailable), nil
 }
 
 func (r *Runner) analyzeTask(ctx context.Context, t *asynq.Task) error {

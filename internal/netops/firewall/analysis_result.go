@@ -2,6 +2,8 @@ package firewall
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/gatework/firemon/query"
 	"github.com/gatework/firemon/traffic"
@@ -83,11 +85,12 @@ type NATView struct {
 
 // Issue is something the analysis could not establish.
 type Issue struct {
-	InstanceID int64    `json:"instanceId,omitempty"`
-	Stage      string   `json:"stage"`
-	Code       string   `json:"code"`
-	Message    string   `json:"message,omitempty"`
-	Traffic    []string `json:"traffic,omitempty"`
+	PolicyContextID int64    `json:"policyContextId,omitempty"`
+	InstanceID      int64    `json:"instanceId,omitempty"`
+	Stage           string   `json:"stage"`
+	Code            string   `json:"code"`
+	Message         string   `json:"message,omitempty"`
+	Traffic         []string `json:"traffic,omitempty"`
 }
 
 // Summary counts rows by verdict.
@@ -160,9 +163,7 @@ func (i *inventory) evaluate(row Row) (RowResult, []designInput, error) {
 	block := func(id int64, code string) {
 		result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "locate", Code: code})
 	}
-	for _, id := range i.incomplete {
-		block(id, "snapshot_incomplete")
-	}
+	result.Issues = i.evidenceIssues()
 	if len(trace.Ambiguous) > 0 {
 		block(0, "ambiguous_ownership")
 	}
@@ -210,6 +211,17 @@ func (i *inventory) evaluate(row Row) (RowResult, []designInput, error) {
 		return result, nil, nil
 	}
 	return result, gaps, nil
+}
+
+func (i *inventory) evidenceIssues() []Issue {
+	out := make([]Issue, 0, len(i.incomplete)+len(i.unavailable))
+	for _, id := range i.incomplete {
+		out = append(out, Issue{InstanceID: id, Stage: "locate", Code: "snapshot_incomplete"})
+	}
+	for _, id := range slices.Sorted(maps.Keys(i.unavailable)) {
+		out = append(out, Issue{PolicyContextID: id, Stage: "locate", Code: i.unavailable[id]})
+	}
+	return out
 }
 
 func rowVerdict(issues []Issue, allow, deny, unknown bool) string {

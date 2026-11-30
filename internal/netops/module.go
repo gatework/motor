@@ -108,7 +108,7 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	n.fabricHandler = fabric.NewHandler(fabrics)
 
 	fw := cfg.Firewall
-	firewalls := firewall.NewService(db, tasks, asynq.NewInspectorFromRedisClient(rdb), n.devices, firewall.Config{
+	firewalls := firewall.NewService(db, tasks, asynq.NewInspectorFromRedisClient(rdb), n.devices, n.connections, firewall.Config{
 		SnapshotDir: fw.SnapshotDir, MaxConfigBytes: fw.MaxConfigBytes, MaxRequestRows: fw.MaxRequestRows,
 		MaxCollectionTargets: fw.MaxCollectionTargets, CollectTimeout: fw.CollectTimeout, AnalysisTimeout: fw.AnalysisTimeout,
 	})

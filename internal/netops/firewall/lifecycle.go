@@ -12,8 +12,7 @@ import (
 	"github.com/gatework/firemon/converge"
 	"github.com/gatework/firemon/design"
 	"github.com/gatework/firemon/migrate"
-	"github.com/gatework/firemon/vendors/hillstone"
-	"github.com/gatework/firemon/vendors/paloalto"
+	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database"
@@ -87,6 +86,16 @@ func (s *Service) CreateLifecycleJob(ctx context.Context, actor, snapshotID int6
 	snap, err := s.Snapshot(ctx, snapshotID)
 	if err != nil {
 		return LifecycleJob{}, err
+	}
+	inst, err := s.instance(ctx, s.db, snap.InstanceID)
+	if err != nil {
+		return LifecycleJob{}, err
+	}
+	if inst.ArchivedAt != nil {
+		return LifecycleJob{}, ErrArchived
+	}
+	if snap.ParserVersion != parserVersion() {
+		return LifecycleJob{}, errLifecycleInput.WithMessage("此快照使用旧版解析器，请重新导入或采集后发起新审阅")
 	}
 	if !snap.Complete {
 		return LifecycleJob{}, errLifecycleInput
@@ -238,11 +247,11 @@ func offlineResult(fw *fm.Firewall, in LifecycleInput, at time.Time) (lifecycleR
 			return lifecycleResult{}, errLifecycleInput
 		}
 		report := converge.Analyze(fw, converge.Options{Now: now})
-		var naming design.Naming
-		if fw.Vendor() == fm.VendorPaloAlto {
-			naming = paloalto.Naming()
+		p, err := platformOf(fw.Vendor(), parse.Limits{})
+		if err != nil {
+			return lifecycleResult{}, err
 		}
-		plan, err := converge.Plan(fw, report, converge.Selection{IDs: in.FindingIDs}, converge.PlanOptions{Now: now, Naming: naming})
+		plan, err := converge.Plan(fw, report, converge.Selection{IDs: in.FindingIDs}, converge.PlanOptions{Now: now, Naming: p.Naming})
 		if err != nil {
 			return lifecycleResult{}, errCleanupPlan
 		}
@@ -284,28 +293,20 @@ func validMigrationMapping(m migrate.Mapping) bool {
 }
 
 func translateSnapshot(fw *fm.Firewall, in LifecycleInput) (lifecycleResult, error) {
-	target := migrate.Target{}
-	var cfg *fm.Config
-	var err error
-	switch in.TargetVendor {
-	case "hillstone":
-		target.Vendor = fm.VendorHillstone
-		target.Capabilities = hillstone.Capabilities()
-		target.Services = hillstone.DefaultServices()
-		cfg, err = hillstone.New(hillstone.Options{}).Parse("")
-	case "paloalto":
-		target.Vendor = fm.VendorPaloAlto
-		target.Capabilities = paloalto.Capabilities()
-		target.Services = paloalto.DefaultServices()
-		target.Sanitize = paloalto.Naming().Sanitize
-		cfg, err = paloalto.New(paloalto.Options{}).Parse("")
-	default:
+	v, err := vendorOf(in.TargetVendor)
+	if err != nil {
 		return lifecycleResult{}, errLifecycleInput
 	}
-	if err != nil || target.Vendor == fw.Vendor() {
+	p, err := platformOf(v, parse.Limits{})
+	if err != nil || v == fw.Vendor() {
 		return lifecycleResult{}, errMigrationPlan
 	}
-	target.Semantics = cfg.Semantics
+	// The target parses what it renders, so the translation is checked by
+	// reading it back.
+	target, err := p.MigrationTarget()
+	if err != nil {
+		return lifecycleResult{}, errMigrationPlan
+	}
 	report, err := migrate.Translate(fw.Config(), in.Mapping, target)
 	if err != nil {
 		return lifecycleResult{}, errMigrationPlan

@@ -279,7 +279,8 @@ func TestPastedColumns(t *testing.T) {
 }
 
 func TestHillstoneDraftRendersVerifiedGap(t *testing.T) {
-	fw, err := parseConfig(t.Context(), Instance{Vendor: "hillstone"}, readConfig(t, "hillstone.cfg"), DefaultMaxConfigBytes)
+	config := readConfig(t, "hillstone.cfg")
+	fw, err := parseConfig(t.Context(), Instance{Vendor: "hillstone"}, config, DefaultMaxConfigBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,5 +300,17 @@ func TestHillstoneDraftRendersVerifiedGap(t *testing.T) {
 	d := result.Devices[0]
 	if d.Revision != "archive" || d.Plan == nil || !d.Plan.Verified || len(d.Plan.Commands) == 0 || len(d.Plan.Rollback) == 0 {
 		t.Fatalf("draft=%+v plan=%+v", d, d.Plan)
+	}
+	runner := Runner{svc: &Service{cfg: Config{MaxConfigBytes: DefaultMaxConfigBytes}}}
+	change := ReviewedChange{Vendor: "hillstone", Baseline: d.Plan.Proof.BaseDigest, Expected: d.Plan.Proof.ResultDigest}
+	if err := runner.CheckConfiguration(t.Context(), change, config, false); err != nil {
+		t.Fatalf("reading the reviewed baseline: %v", err)
+	}
+	if err := runner.CheckConfiguration(t.Context(), change, config, true); !errors.Is(err, errUnverified) {
+		t.Fatalf("reading the unchanged configuration after the write: %v", err)
+	}
+	post := config + strings.Join(d.Plan.Commands, "\n") + "\n"
+	if err := runner.CheckConfiguration(t.Context(), change, post, true); err != nil {
+		t.Fatalf("reading the rendered change: %v", err)
 	}
 }

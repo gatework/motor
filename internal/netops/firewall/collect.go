@@ -11,6 +11,11 @@ import (
 
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"github.com/gatework/netops/parse"
+
+	fm "github.com/gatework/firemon"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/database"
@@ -51,25 +56,33 @@ func (s *Service) CreateCollection(ctx context.Context, actor int64, in Collecti
 		Kind CollectionKind
 		IDs  []int64
 	}{in.Kind, ids})
-	if p, err := prior[Collection](ctx, s.db, actor, in.RequestKey, hash); err != nil || p != nil {
-		return deref(p), err
+	if p, err := prior[Collection](ctx, s.db, actor, in.RequestKey, hash); err != nil {
+		return Collection{}, err
+	} else if p != nil {
+		return *p, s.enqueuePending(ctx, p.ID)
 	}
-	var insts []Instance
-	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&insts).Error; err != nil {
-		return Collection{}, fmt.Errorf("firewall: collection instances: %w", err)
-	}
-	if len(insts) != len(ids) {
-		return Collection{}, ErrInstanceNotFound
-	}
-	if slices.ContainsFunc(insts, func(i Instance) bool { return i.DeviceID == nil }) {
-		return Collection{}, ErrOfflineInstance
-	}
+
 	c := Collection{
 		Kind: in.Kind, Status: CollectionQueued, RequestKey: in.RequestKey, PayloadHash: hash,
-		TargetCount: len(insts), CreatedBy: actor,
+		TargetCount: len(ids), CreatedBy: actor,
 	}
 	var targets []CollectionTarget
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var insts []Instance
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id IN ?", ids).Order("id").Find(&insts).Error; err != nil {
+			return fmt.Errorf("firewall: collection instances: %w", err)
+		}
+		if len(insts) != len(ids) {
+			return ErrInstanceNotFound
+		}
+		for _, inst := range insts {
+			if inst.ArchivedAt != nil {
+				return ErrArchived
+			}
+			if inst.DeviceID == nil {
+				return ErrOfflineInstance
+			}
+		}
 		if err := tx.Create(&c).Error; err != nil {
 			return writeError(err, ErrKeyReused, nil, "create collection")
 		}
@@ -84,12 +97,21 @@ func (s *Service) CreateCollection(ctx context.Context, actor int64, in Collecti
 	if err != nil {
 		return Collection{}, err
 	}
-	for _, t := range targets {
-		if err := s.enqueue(ctx, collectTask(t.ID)); err != nil {
-			return Collection{}, err
+	return c, s.enqueuePending(ctx, c.ID)
+}
+
+// enqueuePending repairs partial queue publication using the original per-target task IDs.
+func (s *Service) enqueuePending(ctx context.Context, id int64) error {
+	var pending []int64
+	if err := s.db.WithContext(ctx).Model(&CollectionTarget{}).Where("collection_id = ? AND status = ?", id, TargetPending).Order("id").Pluck("id", &pending).Error; err != nil {
+		return fmt.Errorf("firewall: pending collection targets: %w", err)
+	}
+	for _, id := range pending {
+		if err := s.enqueue(ctx, collectTask(id)); err != nil {
+			return err
 		}
 	}
-	return c, nil
+	return nil
 }
 
 // Collections returns one page of collections, newest first.
@@ -211,6 +233,9 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 	if err := r.svc.db.WithContext(ctx).Select("kind").Take(&c, tg.CollectionID).Error; err != nil {
 		return TargetFailed, "internal", nil
 	}
+	if inst.ArchivedAt != nil {
+		return TargetFailed, "instance_archived", nil
+	}
 	if inst.DeviceID == nil {
 		return TargetFailed, "device_not_ready", nil
 	}
@@ -229,7 +254,11 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 		}
 		return TargetFailed, "device_busy", nil
 	}
-	text, code := r.read(ctx, target, kind)
+	text, role, code := r.read(ctx, target, kind, inst.Vendor)
+	observed := r.svc.now()
+	if role != nil {
+		r.observeRole(context.WithoutCancel(ctx), inst, *role, observed)
+	}
 	// Nothing was written, so the outcome is always known.
 	if err := r.leases.Release(ctx, *inst.DeviceID, holder, access.OutcomeKnown, ""); err != nil {
 		r.log.WarnContext(ctx, "firewall collection lease release failed", slog.Int64("target_id", tg.ID), slog.Any("error", err))
@@ -240,8 +269,7 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 	if kind == CollectLoginTest {
 		return TargetSucceeded, "", nil
 	}
-	now := r.svc.now()
-	id, err := r.publish(ctx, publication{inst: inst, text: text, complete: true, origin: OriginCapture, capturedAt: &now})
+	id, err := r.publish(ctx, publication{inst: inst, text: text, complete: true, origin: OriginCapture, capturedAt: &observed})
 	if err != nil {
 		code := errorCode(err)
 		if code == "internal" {
@@ -252,18 +280,18 @@ func (r *Runner) collect(ctx context.Context, tg CollectionTarget) (TargetStatus
 	return TargetSucceeded, "", &id
 }
 
-// read opens the session and, for a capture, reads the running
-// configuration. It returns a failure code or "".
-func (r *Runner) read(ctx context.Context, target access.Target, kind CollectionKind) (string, string) {
+// read opens the session, reads the device's HA role and, for a capture,
+// the running configuration. It returns a failure code or "".
+func (r *Runner) read(ctx context.Context, target access.Target, kind CollectionKind, vendor string) (text string, role *string, code string) {
 	sess, err := r.dial(ctx, target)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", "cancelled"
+			return "", nil, "cancelled"
 		}
-		return "", "connection_failed"
+		return "", nil, "connection_failed"
 	}
-	var text string
-	code := ""
+	observedRole := haRole(ctx, sess, vendor)
+	role = &observedRole
 	if kind == CollectCapture {
 		cfg, err := sess.RunningConfig(ctx)
 		switch {
@@ -280,7 +308,33 @@ func (r *Runner) read(ctx context.Context, target access.Target, kind Collection
 	if err := sess.Close(); err != nil && code == "" && kind == CollectLoginTest {
 		code = "close_failed"
 	}
-	return text, code
+	return text, role, code
+}
+
+// haRole reads the HA role a device reports: from its prompt, or else from
+// the vendor's read-only HA state command. It is "" when the device does
+// not say.
+type roleSession interface {
+	Prompt() string
+	ReadCommand(ctx context.Context, command string) (string, error)
+}
+
+func haRole(ctx context.Context, sess roleSession, vendor string) string {
+	v, err := vendorOf(vendor)
+	if err != nil {
+		return ""
+	}
+	p, err := platformOf(v, parse.Limits{})
+	if err != nil {
+		return ""
+	}
+	role := p.HARole(sess.Prompt(), "")
+	if role == fm.HARoleUnknown && p.HAStateCommand != "" {
+		if out, err := sess.ReadCommand(ctx, p.HAStateCommand); err == nil {
+			role = p.HARole(sess.Prompt(), out)
+		}
+	}
+	return string(role)
 }
 
 // finishTarget records a target's outcome and settles its collection.

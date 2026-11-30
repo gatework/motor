@@ -65,10 +65,13 @@ func (n *Module) checkFirewall(ctx context.Context, actor int64, plan deploy.Man
 	if err != nil {
 		return deploy.CheckedOperation{}, err
 	}
-	if current.Vendor != approved.Vendor || current.DeviceID != plan.DeviceID || current.SnapshotID != approved.SnapshotID || current.Baseline != approved.Baseline || current.Expected != approved.Expected || !slices.Equal(current.Commands, plan.Commands) {
+	if current.HA != approved.HA || current.PolicyContextID != approved.PolicyContextID || current.Vendor != approved.Vendor || current.DeviceID != plan.DeviceID || current.SnapshotID != approved.SnapshotID || current.Baseline != approved.Baseline || current.Expected != approved.Expected || !slices.Equal(current.Commands, plan.Commands) {
 		return deploy.CheckedOperation{}, apperr.ErrConflict
 	}
 	read := func(ctx context.Context, after bool) error {
+		if err := n.firewall.CheckLiveRole(ctx, current, sess); err != nil {
+			return err
+		}
 		text, err := sess.Config(ctx)
 		if err != nil {
 			return err

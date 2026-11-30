@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
+	"github.com/gatework/netops/parse"
+
+	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/task"
 )
@@ -67,6 +71,11 @@ type DeviceReader interface {
 	Get(ctx context.Context, id int64) (device.Device, error)
 }
 
+// ConnectionReader supplies readiness for a page of inventory devices.
+type ConnectionReader interface {
+	ForDevices(ctx context.Context, devices []device.Device) (map[int64]access.Connection, error)
+}
+
 // Enqueuer queues tasks. *asynq.Client implements it.
 type Enqueuer interface {
 	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
@@ -80,17 +89,18 @@ type Canceller interface {
 // Service manages firewall inventory, snapshots, requests and their
 // asynchronous work. It enqueues tasks; the Runner executes them.
 type Service struct {
-	db        *gorm.DB
-	tasks     Enqueuer
-	inspector Canceller
-	devices   DeviceReader
-	cfg       Config
-	now       func() time.Time
+	connections ConnectionReader
+	db          *gorm.DB
+	tasks       Enqueuer
+	inspector   Canceller
+	devices     DeviceReader
+	cfg         Config
+	now         func() time.Time
 }
 
 // NewService returns the firewall service.
-func NewService(db *gorm.DB, tasks Enqueuer, inspector Canceller, devices DeviceReader, cfg Config) *Service {
-	return &Service{db: db, tasks: tasks, inspector: inspector, devices: devices, cfg: cfg.withDefaults(), now: time.Now}
+func NewService(db *gorm.DB, tasks Enqueuer, inspector Canceller, devices DeviceReader, connections ConnectionReader, cfg Config) *Service {
+	return &Service{db: db, tasks: tasks, inspector: inspector, devices: devices, connections: connections, cfg: cfg.withDefaults(), now: time.Now}
 }
 
 // Options describes what the module supports and its limits.
@@ -99,8 +109,29 @@ func (s *Service) Options() map[string]any {
 	for p := range profileVendors {
 		profiles = append(profiles, p)
 	}
+	slices.Sort(profiles)
+	type supported struct {
+		Vendor        string `json:"vendor"`
+		Parse         bool   `json:"parse"`
+		HAObservation bool   `json:"haObservation"`
+		Design        bool   `json:"design"`
+		Migration     bool   `json:"migration"`
+	}
+	abilities := make([]supported, 0, len(Vendors))
+	for _, name := range Vendors {
+		v, err := vendorOf(name)
+		if err != nil {
+			continue
+		}
+		p, err := platformOf(v, parse.Limits{})
+		if err != nil {
+			continue
+		}
+		_, err = p.MigrationTarget()
+		abilities = append(abilities, supported{Vendor: name, Parse: p.Parse != nil, HAObservation: p.HARole != nil, Design: p.Render != nil, Migration: err == nil})
+	}
 	return map[string]any{
-		"vendors": Vendors, "kinds": Kinds, "captureProfiles": profiles,
+		"vendorCapabilities": abilities, "vendors": Vendors, "kinds": Kinds, "captureProfiles": profiles,
 		"maxConfigBytes": s.cfg.MaxConfigBytes, "maxRequestRows": s.cfg.MaxRequestRows,
 		"maxCollectionTargets": s.cfg.MaxCollectionTargets, "maxDesignRows": maxBatchRows,
 	}

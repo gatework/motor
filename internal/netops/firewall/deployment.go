@@ -3,7 +3,11 @@ package firewall
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/platform/apperr"
 )
@@ -12,13 +16,15 @@ var errUnverified = apperr.New(apperr.KindConflict, "firewall.unverified_change"
 
 // ReviewedChange is the immutable configuration change for one selected instance.
 type ReviewedChange struct {
-	InstanceID int64    `json:"instanceId"`
-	SnapshotID int64    `json:"snapshotId"`
-	DeviceID   int64    `json:"deviceId"`
-	Vendor     string   `json:"vendor"`
-	Baseline   string   `json:"baseline"`
-	Expected   string   `json:"expected"`
-	Commands   []string `json:"commands"`
+	InstanceID      int64    `json:"instanceId"`
+	SnapshotID      int64    `json:"snapshotId"`
+	DeviceID        int64    `json:"deviceId"`
+	HA              bool     `json:"ha"`
+	PolicyContextID int64    `json:"policyContextId"`
+	Vendor          string   `json:"vendor"`
+	Baseline        string   `json:"baseline"`
+	Expected        string   `json:"expected"`
+	Commands        []string `json:"commands"`
 }
 
 // ReviewedChange regenerates the selected change from its current source and
@@ -56,6 +62,23 @@ func (r *Runner) ReviewedChange(ctx context.Context, actor, draftID, version, in
 	if inst.DeviceID == nil {
 		return ReviewedChange{}, ErrOfflineInstance
 	}
+	// Only a cluster's active member is written to; this check runs again
+	// when the approved deployment executes, so a switchover in between
+	// stops it.
+	active, err := r.svc.isActive(ctx, inst.ID)
+	if err != nil {
+		return ReviewedChange{}, err
+	}
+	if !active {
+		return ReviewedChange{}, ErrNotActive
+	}
+	if inst.Context != "" {
+		return ReviewedChange{}, errUnverified.WithMessage("当前设备适配器无法证明命名上下文的命令写入范围")
+	}
+	ha, err := r.svc.writeRole(ctx, inst)
+	if err != nil {
+		return ReviewedChange{}, err
+	}
 	if inst.CurrentSnapshotID == nil || *inst.CurrentSnapshotID != current.SnapshotID {
 		return ReviewedChange{}, errUnverified
 	}
@@ -65,7 +88,7 @@ func (r *Runner) ReviewedChange(ctx context.Context, actor, draftID, version, in
 		commands = append([]string{"configure"}, commands...)
 		commands = append(commands, "exit")
 	}
-	return ReviewedChange{InstanceID: inst.ID, SnapshotID: current.SnapshotID, DeviceID: *inst.DeviceID, Vendor: inst.Vendor, Baseline: proof.BaseDigest, Expected: proof.ResultDigest, Commands: commands}, nil
+	return ReviewedChange{InstanceID: inst.ID, PolicyContextID: inst.PolicyContextID, HA: ha, SnapshotID: current.SnapshotID, DeviceID: *inst.DeviceID, Vendor: inst.Vendor, Baseline: proof.BaseDigest, Expected: proof.ResultDigest, Commands: commands}, nil
 }
 
 func selectedPlan(result DraftResult, id int64) *DraftDevice {
@@ -90,6 +113,58 @@ func (r *Runner) CheckConfiguration(ctx context.Context, change ReviewedChange, 
 	}
 	if len(fw.Config().Diagnostics) > 0 || len(fw.Issues()) > 0 || fw.Fingerprint() != want {
 		return errUnverified
+	}
+	return nil
+}
+
+// writeRole checks both sides of HA. An empty or conflicting observation
+// blocks a write even while the selected member still represents policy queries.
+func (s *Service) writeRole(ctx context.Context, inst Instance) (bool, error) {
+	var members []Appliance
+	if inst.ClusterID == nil || inst.DeviceID == nil {
+		return false, ErrNotActive
+	}
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var c Cluster
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Take(&c, *inst.ClusterID).Error; err != nil {
+			return notFound(err, ErrClusterNotFound, "lock representative")
+		}
+		if c.RetiredAt != nil || c.ActiveApplianceID == 0 {
+			return ErrNotActive
+		}
+		if err := tx.Select("id", "device_id", "observed_role").Where("cluster_id = ? AND state = ?", c.ID, ApplianceManaged).Find(&members).Error; err != nil {
+			return fmt.Errorf("firewall: check HA roles: %w", err)
+		}
+		if !slices.ContainsFunc(members, func(m Appliance) bool { return m.ID == c.ActiveApplianceID && m.DeviceID == *inst.DeviceID }) {
+			return ErrNotActive
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if len(members) == 1 {
+		if members[0].ObservedRole == RoleStandby {
+			return false, ErrNotActive
+		}
+		return members[0].ObservedRole == RoleActive, nil
+	}
+	for _, m := range members {
+		want := RoleStandby
+		if m.DeviceID == *inst.DeviceID {
+			want = RoleActive
+		}
+		if m.ObservedRole != want {
+			return true, ErrNotActive.WithMessage("主备角色尚未核实或与人工选择冲突")
+		}
+	}
+	return true, nil
+}
+
+// CheckLiveRole verifies the representative again on the leased session.
+func (r *Runner) CheckLiveRole(ctx context.Context, change ReviewedChange, sess roleSession) error {
+	if change.HA && haRole(ctx, sess, change.Vendor) != RoleActive {
+		return ErrNotActive
 	}
 	return nil
 }

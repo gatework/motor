@@ -10,10 +10,14 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/gatework/motor/internal/platform/database"
+
 	fm "github.com/gatework/firemon"
 )
 
 const insertBatch = 1000
+
+func parserVersion() string { return fmt.Sprintf("firemon/v0.5.0-model%d", fm.ModelVersion) }
 
 // publication is a configuration to turn into a snapshot.
 type publication struct {
@@ -24,11 +28,9 @@ type publication struct {
 	capturedAt *time.Time
 }
 
-// publish parses the configuration, archives the graph by revision and
-// records the snapshot with its projected objects. A complete graph, or
-// any live capture, becomes the instance's current snapshot; an
-// incomplete offline import is archived only, so it never replaces a
-// trustworthy configuration silently.
+// publish archives each configuration by revision. Only a complete observation
+// can advance the policy basis. An incomplete live capture also records when
+// the device could no longer confirm the last complete configuration.
 func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 	fw, err := parseConfig(ctx, p.inst, p.text, r.svc.cfg.MaxConfigBytes)
 	if err != nil {
@@ -43,12 +45,15 @@ func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 		return 0, fmt.Errorf("firewall: archive snapshot: %w", err)
 	}
 	complete := p.complete && structurallyComplete(fw.Config())
-	current := complete || p.origin == OriginCapture
+
 	var id int64
 	err = r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var lock Instance
-		if err := tx.Select("id", "current_snapshot_id").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&lock, p.inst.ID).Error; err != nil {
+		if err := tx.Select("id", "current_snapshot_id", "version", "archived_at", "last_observed_at", "basis_observed_at", "last_incomplete_capture_at").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&lock, p.inst.ID).Error; err != nil {
 			return notFound(err, ErrInstanceNotFound, "lock snapshot owner")
+		}
+		if lock.ArchivedAt != nil {
+			return ErrArchived
 		}
 		var existing Snapshot
 		err := tx.Select("id").Take(&existing, "instance_id = ? AND revision = ?", p.inst.ID, revision).Error
@@ -62,45 +67,34 @@ func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 		default:
 			return fmt.Errorf("firewall: find snapshot: %w", err)
 		}
-		if !current || lock.CurrentSnapshotID != nil && *lock.CurrentSnapshotID == id {
-			return nil
+		observed := r.svc.now()
+		if p.capturedAt != nil {
+			observed = *p.capturedAt
 		}
-		older, err := predatesCurrent(tx, lock.CurrentSnapshotID, p.capturedAt)
-		if err != nil || older {
-			return err
+		changes := map[string]any{}
+		if lock.LastObservedAt == nil || !observed.Before(*lock.LastObservedAt) {
+			changes["latest_snapshot_id"], changes["last_observed_at"], changes["last_origin"] = id, observed, p.origin
 		}
-		res := tx.Model(&Instance{}).Where("id = ?", p.inst.ID).Update("current_snapshot_id", id)
-		if res.Error != nil {
-			return fmt.Errorf("firewall: set current snapshot: %w", res.Error)
+		if complete && (lock.BasisObservedAt == nil || !observed.Before(*lock.BasisObservedAt)) {
+			changes["current_snapshot_id"], changes["basis_observed_at"] = id, observed
 		}
-		if res.RowsAffected == 0 {
-			return ErrInstanceNotFound
+		if !complete && p.origin == OriginCapture && (lock.LastIncompleteCaptureAt == nil || observed.After(*lock.LastIncompleteCaptureAt)) {
+			changes["last_incomplete_capture_at"] = observed
+		}
+		if len(changes) > 0 {
+			res := tx.Model(&Instance{}).Where("id = ? AND version = ? AND archived_at IS NULL", lock.ID, lock.Version).Updates(changes)
+			return database.Affected(res, ErrConflict)
 		}
 		return nil
 	})
 	return id, err
 }
 
-func predatesCurrent(tx *gorm.DB, currentID *int64, capturedAt *time.Time) (bool, error) {
-	if currentID == nil || capturedAt == nil {
-		return false, nil
-	}
-	var previous Snapshot
-	if err := tx.Select("created_at", "captured_at").Take(&previous, *currentID).Error; err != nil {
-		return false, fmt.Errorf("firewall: load current snapshot time: %w", err)
-	}
-	observed := previous.CreatedAt
-	if previous.CapturedAt != nil {
-		observed = *previous.CapturedAt
-	}
-	return capturedAt.Before(observed), nil
-}
-
 func insertSnapshot(tx *gorm.DB, p publication, fw *fm.Firewall, revision string, proj projection, complete bool) (int64, error) {
 	cfg := fw.Config()
 	snap := Snapshot{
 		InstanceID: p.inst.ID, Revision: revision, Origin: p.origin, Vendor: p.inst.Vendor, Context: p.inst.Context,
-		Software: cfg.Version, ParserVersion: fmt.Sprintf("firemon/v0.4.0-model%d", fm.ModelVersion), SemanticDigest: fw.Fingerprint(),
+		Software: cfg.Version, ParserVersion: parserVersion(), SemanticDigest: fw.Fingerprint(),
 		SourceDigest: digest([]byte(p.text)), SourceBytes: len(p.text), Complete: complete,
 		DiagnosticCount: proj.diagnosticCount, Diagnostics: mustJSON(nonNilSlice(proj.diagnostics)),
 		ObjectCounts: mustJSON(proj.counts), Networks: proj.networks, ZoneNetworks: mustJSON(proj.zoneNetworks),

@@ -1,9 +1,8 @@
 package firewall
 
 import (
-	"time"
-
 	"encoding/json"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -41,26 +40,33 @@ type Domain struct {
 // TableName implements gorm's tabler.
 func (Domain) TableName() string { return "firewall_domains" }
 
-// Instance is one policy context of an inventory firewall: the device, or
-// one of its VDOMs or virtual systems.
+// Instance is one policy context of a firewall: an appliance, one of its
+// VDOMs or virtual systems, or an offline configuration source. A
+// device-backed instance belongs to its appliance's cluster.
 type Instance struct {
-	ID                int64           `json:"id"`
-	DeviceID          *int64          `json:"deviceId"`
-	DomainID          int64           `json:"domainId"`
-	Name              string          `json:"name"`
-	Vendor            string          `json:"vendor"`
-	Cluster           string          `json:"cluster"`
-	ClusterRole       string          `json:"clusterRole"`
-	Context           string          `json:"context"`
-	ProtectedZones    pq.StringArray  `json:"protectedZones" gorm:"type:text[]"`
-	ProtectedNetworks pq.StringArray  `json:"protectedNetworks" gorm:"type:text[]"`
-	ZoneBindings      json.RawMessage `json:"-" gorm:"default:'{}'"`
-	CurrentSnapshotID *int64          `json:"currentSnapshotId"`
-	Version           int64           `json:"version"`
-	CreatedBy         *int64          `json:"-"`
-	UpdatedBy         *int64          `json:"-"`
-	CreatedAt         time.Time       `json:"createdAt"`
-	UpdatedAt         time.Time       `json:"updatedAt"`
+	BasisObservedAt         *time.Time      `json:"basisObservedAt"`
+	LastIncompleteCaptureAt *time.Time      `json:"-"`
+	LatestSnapshotID        *int64          `json:"-"`
+	LastObservedAt          *time.Time      `json:"lastObservedAt"`
+	LastOrigin              Origin          `json:"lastOrigin"`
+	PolicyContextID         int64           `json:"policyContextId"`
+	ArchivedAt              *time.Time      `json:"archivedAt"`
+	ID                      int64           `json:"id"`
+	DeviceID                *int64          `json:"deviceId"`
+	ClusterID               *int64          `json:"clusterId"`
+	DomainID                int64           `json:"domainId"`
+	Name                    string          `json:"name"`
+	Vendor                  string          `json:"vendor"`
+	Context                 string          `json:"context"`
+	ProtectedZones          pq.StringArray  `json:"protectedZones" gorm:"type:text[]"`
+	ProtectedNetworks       pq.StringArray  `json:"protectedNetworks" gorm:"type:text[]"`
+	ZoneBindings            json.RawMessage `json:"-" gorm:"default:'{}'"`
+	CurrentSnapshotID       *int64          `json:"currentSnapshotId"`
+	Version                 int64           `json:"version"`
+	CreatedBy               *int64          `json:"-"`
+	UpdatedBy               *int64          `json:"-"`
+	CreatedAt               time.Time       `json:"createdAt"`
+	UpdatedAt               time.Time       `json:"updatedAt"`
 }
 
 // TableName implements gorm's tabler.
@@ -158,7 +164,7 @@ func (Import) TableName() string { return "firewall_imports" }
 // consistency test in internal/app.
 func Models() []any {
 	return []any{
-		&Domain{}, &Instance{}, &Snapshot{}, &Object{}, &ObjectRef{}, &Import{},
+		&Domain{}, &PolicyContext{}, &Confirmation{}, &Appliance{}, &Cluster{}, &Instance{}, &Snapshot{}, &Object{}, &ObjectRef{}, &Import{},
 		&Collection{}, &CollectionTarget{}, &Request{}, &Analysis{}, &Draft{}, &LifecycleJob{},
 	}
 }

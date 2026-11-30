@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/firemon/vendors/hillstone"
-	"github.com/gatework/firemon/vendors/paloalto"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/netops/device"
@@ -59,19 +57,20 @@ func parseConfig(ctx context.Context, inst Instance, text string, maxBytes int) 
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("firewall: parse: %w", err)
 	}
-	limits := parse.Limits{MaxBytes: maxBytes}
-	var cfg *fm.Config
-	var err error
-	switch inst.Vendor {
-	case "hillstone":
-		cfg, err = hillstone.New(hillstone.Options{Limits: limits}).Parse(text)
-	case "paloalto":
-		cfg, err = paloalto.New(paloalto.Options{Limits: limits}).Parse(text)
-	default:
-		return nil, ErrVendor
+	v, err := vendorOf(inst.Vendor)
+	if err != nil {
+		return nil, err
 	}
+	p, err := platformOf(v, parse.Limits{MaxBytes: maxBytes})
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := p.Parse(text)
 	if err != nil {
 		return nil, ErrConfigInvalid
+	}
+	if !identifiesContext(inst, text) {
+		cfg.Diagnostics = append(cfg.Diagnostics, fm.Diagnostic{Reason: "configuration does not establish the requested policy context"})
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, fmt.Errorf("firewall: compile: %w", err)
@@ -81,4 +80,38 @@ func parseConfig(ctx context.Context, inst Instance, text string, maxBytes int) 
 		return nil, ErrConfigInvalid
 	}
 	return fw, nil
+}
+
+// identifiesContext accepts a named PAN-OS source only when its set paths
+// explicitly name that one virtual system. Unqualified set output and other
+// vendor contexts need an adapter that can establish their native identity.
+func identifiesContext(inst Instance, text string) bool {
+	if inst.Vendor != "paloalto" {
+		return inst.Context == ""
+	}
+	found := false
+	for line := range strings.Lines(text) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "set" {
+			continue
+		}
+		if inst.Context == "" {
+			if fields[1] == "vsys" {
+				return false
+			}
+			continue
+		}
+		switch fields[1] {
+		case "shared", "network", "deviceconfig":
+			continue
+		case "vsys":
+		default:
+			return false
+		}
+		if fields[2] != inst.Context && fields[2] != strconv.Quote(inst.Context) {
+			return false
+		}
+		found = true
+	}
+	return found || inst.Context == ""
 }

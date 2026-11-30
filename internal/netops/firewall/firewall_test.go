@@ -72,9 +72,13 @@ func (r resolver) Resolve(ctx context.Context, id int64, _ access.Mode) (access.
 	return access.Target{Device: d, Profile: "palo_alto"}, nil
 }
 
-type session struct{ config string }
+type session struct{ config, prompt string }
 
 func (s session) RunningConfig(context.Context) (string, error) { return s.config, nil }
+
+func (s session) Prompt() string { return s.prompt }
+
+func (s session) ReadCommand(context.Context, string) (string, error) { return "", nil }
 
 func (s session) Close() error { return nil }
 
@@ -86,6 +90,8 @@ type fixture struct {
 	dev     device.Device
 	config  string
 	dialErr error
+	// prompts are the device prompts by device ID; they carry HA roles.
+	prompts map[int64]string
 }
 
 func setup(t *testing.T) *fixture {
@@ -95,18 +101,18 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{db: db, q: &queue{}, config: string(b)}
+	f := &fixture{db: db, q: &queue{}, config: string(b), prompts: map[int64]string{}}
 	f.dev = device.Device{IP: "10.9.0.1", Name: "DC-FW01", Vendor: "Palo Alto Networks", Model: "PA-3220", Role: "firewall",
 		Type: "firewall", Status: device.StatusActive, GroupSource: device.SourceAuto, ClassificationSource: device.SourceAuto, Version: 1}
 	if err := db.Create(&f.dev).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.svc = firewall.NewService(db, f.q, f.q, device.NewService(db), firewall.Config{SnapshotDir: t.TempDir()})
-	dial := func(context.Context, access.Target) (firewall.Session, error) {
+	f.svc = firewall.NewService(db, f.q, f.q, device.NewService(db), access.NewConnections(db, device.NewService(db), access.Config{}), firewall.Config{SnapshotDir: t.TempDir()})
+	dial := func(_ context.Context, t access.Target) (firewall.Session, error) {
 		if f.dialErr != nil {
 			return nil, f.dialErr
 		}
-		return session{config: f.config}, nil
+		return session{config: f.config, prompt: f.prompts[t.Device.ID]}, nil
 	}
 	f.run, err = firewall.NewRunner(f.svc, resolver{db: db}, access.NewLeases(db), dial, slog.New(slog.NewTextHandler(t.Output(), nil)))
 	if err != nil {
@@ -306,7 +312,7 @@ func TestAnalysisAndDraft(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	ctx := t.Context()
-	inst, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{DeviceID: f.dev.ID, Cluster: "demo-ha", ClusterRole: "active"})
+	inst, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{DeviceID: f.dev.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,12 +321,9 @@ func TestAnalysisAndDraft(t *testing.T) {
 	}
 	f.work(t)
 
-	backup, err := f.svc.CreateInstance(ctx, 1, firewall.InstanceInput{
-		ManagementIP: "192.0.2.2", Name: "DC-FW02", Vendor: "paloalto", Cluster: "demo-ha", ClusterRole: "backup",
-	})
-	if err != nil || backup.DeviceID == nil {
-		t.Fatalf("register backup firewall: %+v, %v", backup, err)
-	}
+	// A standby member with the same policy never takes part in the
+	// analysis or the design.
+	backup := f.standby(t, *inst.ClusterID, "DC-FW02", "10.9.0.2")
 	if _, err := f.svc.CreateImport(ctx, 1, backup.ID, firewall.ImportInput{
 		RequestKey: key4, Text: f.config, Complete: true,
 	}); err != nil {
@@ -371,6 +374,14 @@ func TestAnalysisAndDraft(t *testing.T) {
 	if !slices.ContainsFunc(res.Devices[0].Plan.Commands, func(c string) bool { return strings.Contains(c, "action allow") }) {
 		t.Fatalf("commands = %v", res.Devices[0].Plan.Commands)
 	}
+	if _, err := f.run.ReviewedChange(ctx, 7, d.ID, dv.Version, inst.ID); !errors.Is(err, firewall.ErrNotActive) {
+		t.Fatalf("write with unknown HA role: %v", err)
+	}
+	f.prompts[f.dev.ID], f.prompts[*backup.DeviceID] = "admin@fw01(active)>", "admin@fw02(passive)>"
+	if _, err := f.svc.CreateCollection(ctx, 7, firewall.CollectionInput{Kind: firewall.CollectLoginTest, RequestKey: key1, InstanceIDs: []int64{inst.ID, backup.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	f.work(t)
 	change, err := f.run.ReviewedChange(ctx, 7, d.ID, dv.Version, inst.ID)
 	if err != nil {
 		t.Fatalf("prepare verified change: %v", err)
@@ -440,6 +451,55 @@ func TestAnalysisAndDraft(t *testing.T) {
 	if _, err := f.svc.Draft(ctx, 7, d.ID); !errors.Is(err, firewall.ErrDraftNotFound) {
 		t.Fatalf("Draft() after request delete = %v", err)
 	}
+}
+
+// standby adds an inventory firewall to a cluster as a standby member and
+// returns its context.
+func (f *fixture) standby(t *testing.T, clusterID int64, name, ip string) firewall.InstanceView {
+	t.Helper()
+	ctx := t.Context()
+	dev := f.firewallDevice(t, name, ip)
+	if _, err := f.svc.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a := f.applianceOf(t, dev.ID)
+	c, err := f.svc.Cluster(ctx, clusterID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AddMember(ctx, 1, clusterID, firewall.MemberInput{ApplianceID: a.ID, Version: c.Version}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.svc.Instances(ctx, firewall.InstanceFilter{DeviceID: dev.ID})
+	if err != nil || len(list.List) != 1 || list.List[0].Role != firewall.RoleStandby {
+		t.Fatalf("standby instance = %+v, %v", list, err)
+	}
+	return list.List[0]
+}
+
+func (f *fixture) firewallDevice(t *testing.T, name, ip string) device.Device {
+	t.Helper()
+	d := device.Device{IP: ip, Name: name, Vendor: "Palo Alto Networks", Model: "PA-3220", Role: "firewall", Type: "firewall",
+		Status: device.StatusActive, GroupSource: device.SourceAuto, ClassificationSource: device.SourceAuto, Version: 1}
+	if err := f.db.Create(&d).Error; err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func (f *fixture) applianceOf(t *testing.T, deviceID int64) firewall.ApplianceView {
+	t.Helper()
+	list, err := f.svc.Appliances(t.Context(), firewall.ApplianceFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range list.List {
+		if a.DeviceID == deviceID {
+			return a
+		}
+	}
+	t.Fatalf("no appliance for device %d in %+v", deviceID, list.List)
+	return firewall.ApplianceView{}
 }
 
 func TestCollection(t *testing.T) {

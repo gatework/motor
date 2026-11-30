@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 
 	"github.com/gatework/motor/internal/netops/device"
+	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
 )
@@ -30,12 +30,15 @@ type DomainView struct {
 	InstanceCount int `json:"instanceCount"`
 }
 
-// InstanceInput registers an inventory or offline firewall. An empty vendor for a device is
-// inferred from inventory; a zero domain is the default domain.
+// InstanceInput registers a policy context: of an onboarded appliance, of
+// an inventory firewall onboarded on the way as a standalone cluster, of a
+// firewall registered by management IP, or an offline configuration
+// source. An empty vendor for a device is inferred from inventory; a zero
+// domain is the default domain, or the cluster's for an onboarded one.
+// HA groups are formed by onboarding (Onboard, AddMember).
 type InstanceInput struct {
+	onlyManaged  bool
 	ManagementIP string `json:"managementIp" binding:"max=64"`
-	Cluster      string `json:"cluster" binding:"max=120"`
-	ClusterRole  string `json:"clusterRole" binding:"omitempty,oneof=active backup"`
 	DeviceID     int64  `json:"deviceId" binding:"min=0"`
 	DomainID     int64  `json:"domainId" binding:"min=0"`
 	Name         string `json:"name" binding:"max=160"`
@@ -55,21 +58,16 @@ type InstanceUpdate struct {
 type InstanceFilter struct {
 	page.Query
 
-	Keyword  string `form:"keyword"`
-	DomainID int64  `form:"domainId"`
-	DeviceID int64  `form:"deviceId"`
-	Vendor   string `form:"vendor"`
-	Offline  bool   `form:"offline"`
-}
-
-// InstanceView is an instance with its device and current snapshot state.
-type InstanceView struct {
-	Instance
-
-	DeviceName       string     `json:"deviceName"`
-	DeviceIP         string     `json:"deviceIp"`
-	SnapshotComplete *bool      `json:"snapshotComplete"`
-	SnapshotAt       *time.Time `json:"snapshotAt"`
+	Keyword   string `form:"keyword"`
+	DomainID  int64  `form:"domainId"`
+	DeviceID  int64  `form:"deviceId"`
+	ClusterID int64  `form:"clusterId"`
+	Vendor    string `form:"vendor"`
+	Offline   bool   `form:"offline"`
+	// Active keeps the contexts that represent their domain: offline ones
+	// and those of each cluster's active appliance.
+	Active          bool `form:"active"`
+	IncludeArchived bool `form:"includeArchived"`
 }
 
 // Settings is an instance's protection scope: the zones and networks whose
@@ -109,7 +107,7 @@ type Coverage struct {
 func (s *Service) Domains(ctx context.Context) ([]DomainView, error) {
 	var out []DomainView
 	err := s.db.WithContext(ctx).Model(&Domain{}).
-		Select("firewall_domains.*, (SELECT count(*) FROM firewall_instances i WHERE i.domain_id = firewall_domains.id) AS instance_count").
+		Select("firewall_domains.*, (SELECT count(*) FROM firewall_instances i WHERE i.domain_id = firewall_domains.id AND i.archived_at IS NULL) AS instance_count").
 		Order("is_default DESC, name").Scan(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("firewall: list domains: %w", err)
@@ -166,6 +164,9 @@ func (s *Service) DeleteDomain(ctx context.Context, id, version int64) error {
 // Instances returns one page of instances ordered by name.
 func (s *Service) Instances(ctx context.Context, f InstanceFilter) (page.Result[InstanceView], error) {
 	q := s.db.WithContext(ctx).Model(&Instance{})
+	if !f.IncludeArchived {
+		q = q.Where("archived_at IS NULL")
+	}
 	if f.Keyword != "" {
 		q = q.Where("name ILIKE ?", database.Like(f.Keyword))
 	}
@@ -175,8 +176,14 @@ func (s *Service) Instances(ctx context.Context, f InstanceFilter) (page.Result[
 	if f.DeviceID > 0 {
 		q = q.Where("device_id = ?", f.DeviceID)
 	}
+	if f.ClusterID > 0 {
+		q = q.Where("cluster_id = ?", f.ClusterID)
+	}
 	if f.Offline {
 		q = q.Where("device_id IS NULL")
+	}
+	if f.Active {
+		q = activeOnly(q)
 	}
 	if f.Vendor != "" {
 		q = q.Where("vendor = ?", f.Vendor)
@@ -205,13 +212,20 @@ func (s *Service) Instance(ctx context.Context, id int64) (InstanceView, error) 
 	return views[0], nil
 }
 
-// CreateInstance registers a firewall, including an offline configuration source.
+// CreateInstance registers a policy context, including an offline
+// configuration source.
 func (s *Service) CreateInstance(ctx context.Context, actor int64, in InstanceInput) (Instance, error) {
-	if in.ClusterRole != "" && strings.TrimSpace(in.Cluster) == "" {
-		return Instance{}, ErrCluster
-	}
 	if in.ManagementIP == "" {
-		return s.createInstance(ctx, s.db, actor, in, nil)
+		var inst Instance
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			var err error
+			inst, err = s.createInstance(ctx, tx, actor, in, nil)
+			return err
+		})
+		return inst, err
+	}
+	if in.onlyManaged {
+		return Instance{}, apperr.ErrForbidden
 	}
 	if in.DeviceID != 0 || strings.TrimSpace(in.Name) == "" || !slices.Contains(Vendors, in.Vendor) {
 		return Instance{}, ErrRegistration
@@ -232,39 +246,54 @@ func (s *Service) CreateInstance(ctx context.Context, actor int64, in InstanceIn
 	return inst, err
 }
 
-func (s *Service) createInstance(ctx context.Context, db *gorm.DB, actor int64, in InstanceInput, registered *device.Device) (Instance, error) {
-	var deviceID *int64
-	vendor := in.Vendor
-	name := strings.TrimSpace(in.Name)
+func (s *Service) createInstance(ctx context.Context, tx *gorm.DB, actor int64, in InstanceInput, registered *device.Device) (Instance, error) {
+	if in.DeviceID == 0 {
+		return s.createOffline(ctx, tx, actor, in)
+	}
+	d := registered
+	if d == nil {
+		got, err := s.devices.Get(ctx, in.DeviceID)
+		if err != nil {
+			return Instance{}, ErrDeviceNotFound
+		}
+		d = &got
+	}
+	if !isFirewall(*d) {
+		return Instance{}, ErrNotFirewall
+	}
+	a, c, err := s.ensureManaged(ctx, tx, actor, *d, in)
+	if err != nil {
+		return Instance{}, err
+	}
+	if err := clusterIdle(tx, c.ID); err != nil {
+		return Instance{}, err
+	}
+	domainID := cmp.Or(in.DomainID, c.DomainID)
 	ctxName := strings.TrimSpace(in.Context)
-	if in.DeviceID > 0 {
-		var d device.Device
-		if registered == nil {
-			var err error
-			if d, err = s.devices.Get(ctx, in.DeviceID); err != nil {
-				return Instance{}, ErrDeviceNotFound
-			}
-		} else {
-			d = *registered
-		}
-		if !isFirewall(d) {
-			return Instance{}, ErrNotFirewall
-		}
-		deviceID = &d.ID
-		if vendor == "" {
-			vendor = inferVendor(d)
-		}
-		if name == "" {
-			name = d.Name
-			if ctxName != "" {
-				name += "/" + ctxName
-			}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = a.Name
+		if ctxName != "" {
+			name += "/" + ctxName
 		}
 	}
+	deviceID := d.ID
+	inst := Instance{
+		DeviceID: &deviceID, ClusterID: &c.ID, DomainID: domainID, Name: name, Vendor: c.Vendor, Context: ctxName,
+		ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
+	}
+	if err := insertMember(tx, &inst, in.DomainID); err != nil {
+		return Instance{}, err
+	}
+	return inst, nil
+}
+
+func (s *Service) createOffline(ctx context.Context, tx *gorm.DB, actor int64, in InstanceInput) (Instance, error) {
+	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return Instance{}, ErrOfflineName
 	}
-	if !slices.Contains(Vendors, vendor) {
+	if !slices.Contains(Vendors, in.Vendor) {
 		return Instance{}, ErrVendor
 	}
 	domainID, err := s.domainOrDefault(ctx, in.DomainID)
@@ -272,12 +301,11 @@ func (s *Service) createInstance(ctx context.Context, db *gorm.DB, actor int64, 
 		return Instance{}, err
 	}
 	inst := Instance{
-		Cluster: strings.TrimSpace(in.Cluster), ClusterRole: in.ClusterRole,
-		DeviceID: deviceID, DomainID: domainID, Name: name, Vendor: vendor, Context: ctxName,
+		DomainID: domainID, Name: name, Vendor: in.Vendor, Context: strings.TrimSpace(in.Context),
 		ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 	}
-	if err := db.WithContext(ctx).Create(&inst).Error; err != nil {
-		return Instance{}, writeError(err, ErrInstanceTaken, ErrDeviceNotFound, "create instance")
+	if err := insertMember(tx, &inst, in.DomainID); err != nil {
+		return Instance{}, err
 	}
 	return inst, nil
 }
@@ -287,20 +315,40 @@ func (s *Service) UpdateInstance(ctx context.Context, actor, id int64, in Instan
 	if _, err := s.domain(ctx, in.DomainID); err != nil {
 		return Instance{}, err
 	}
-	res := s.db.WithContext(ctx).Model(&Instance{}).Where("id = ? AND version = ?", id, in.Version).Updates(map[string]any{
-		"name": strings.TrimSpace(in.Name), "domain_id": in.DomainID,
-		"version": gorm.Expr("version + 1"), "updated_by": actor, "updated_at": s.now(),
-	})
-	if err := s.versioned(ctx, res, id); err != nil {
+	cur, err := s.instance(ctx, s.db, id)
+	if err != nil {
+		return Instance{}, err
+	}
+	name := strings.TrimSpace(in.Name)
+	if err := s.editContext(ctx, cur, actor, in.Version, map[string]any{"domain_id": in.DomainID}, &name); err != nil {
 		return Instance{}, err
 	}
 	return s.instance(ctx, s.db, id)
 }
 
-// DeleteInstance removes an instance with its snapshots and work.
+// DeleteInstance archives an offline source or a named member context. The
+// default context of a managed appliance leaves through Offboard.
 func (s *Service) DeleteInstance(ctx context.Context, id, version int64) error {
-	res := s.db.WithContext(ctx).Where("id = ? AND version = ?", id, version).Delete(&Instance{})
-	return s.versioned(ctx, res, id)
+	inst, err := s.instance(ctx, s.db, id)
+	if err != nil {
+		return err
+	}
+	if inst.Version != version {
+		return ErrConflict
+	}
+	if inst.ArchivedAt != nil {
+		return ErrArchived
+	}
+	if inst.DeviceID != nil && inst.Context == "" {
+		return ErrApplianceState
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockIdleCluster(tx, inst.ClusterID); err != nil {
+			return err
+		}
+		return database.Affected(tx.Model(&Instance{}).Where("id = ? AND version = ? AND archived_at IS NULL", id, version).
+			Updates(map[string]any{"archived_at": s.now(), "version": gorm.Expr("version + 1")}), ErrConflict)
+	})
 }
 
 // SaveSettings replaces an instance's protection scope at its version.
@@ -339,12 +387,9 @@ func (s *Service) SaveSettings(ctx context.Context, actor, id int64, in Settings
 			}
 		}
 	}
-	res := s.db.WithContext(ctx).Model(&Instance{}).Where("id = ? AND version = ? AND current_snapshot_id IS NOT DISTINCT FROM ?", id, in.Version, inst.CurrentSnapshotID).Updates(map[string]any{
-		"zone_bindings":   mustJSON(bindings),
-		"protected_zones": pq.StringArray(zones), "protected_networks": pq.StringArray(networks),
-		"version": gorm.Expr("version + 1"), "updated_by": actor, "updated_at": s.now(),
-	})
-	if err := s.versioned(ctx, res, id); err != nil {
+	if err := s.editContext(ctx, inst, actor, in.Version, map[string]any{
+		"zone_bindings": mustJSON(bindings), "protected_zones": pq.StringArray(zones), "protected_networks": pq.StringArray(networks),
+	}, nil); err != nil {
 		return Coverage{}, err
 	}
 	return s.Coverage(ctx, id)
@@ -382,55 +427,6 @@ func (s *Service) Coverage(ctx context.Context, id int64) (Coverage, error) {
 	return out, nil
 }
 
-func (s *Service) views(ctx context.Context, list []Instance) ([]InstanceView, error) {
-	out := make([]InstanceView, len(list))
-	if len(list) == 0 {
-		return out, nil
-	}
-	var deviceIDs, snapIDs []int64
-	for _, i := range list {
-		if i.DeviceID != nil {
-			deviceIDs = append(deviceIDs, *i.DeviceID)
-		}
-		if i.CurrentSnapshotID != nil {
-			snapIDs = append(snapIDs, *i.CurrentSnapshotID)
-		}
-	}
-	var devs []struct {
-		ID   int64
-		Name string
-		IP   string
-	}
-	if err := s.db.WithContext(ctx).Table("devices").Select("id, name, host(ip) AS ip").
-		Where("id IN ?", deviceIDs).Scan(&devs).Error; err != nil {
-		return nil, fmt.Errorf("firewall: instance devices: %w", err)
-	}
-	var snaps []Snapshot
-	if len(snapIDs) > 0 {
-		if err := s.db.WithContext(ctx).Select("id, complete, created_at, captured_at").Where("id IN ?", snapIDs).
-			Find(&snaps).Error; err != nil {
-			return nil, fmt.Errorf("firewall: instance snapshots: %w", err)
-		}
-	}
-	for n, i := range list {
-		out[n] = InstanceView{Instance: i}
-		for _, d := range devs {
-			if i.DeviceID != nil && d.ID == *i.DeviceID {
-				out[n].DeviceName, out[n].DeviceIP = d.Name, d.IP
-			}
-		}
-		for _, sn := range snaps {
-			if i.CurrentSnapshotID != nil && sn.ID == *i.CurrentSnapshotID {
-				out[n].SnapshotComplete, out[n].SnapshotAt = &sn.Complete, sn.CapturedAt
-				if out[n].SnapshotAt == nil {
-					out[n].SnapshotAt = &sn.CreatedAt
-				}
-			}
-		}
-	}
-	return out, nil
-}
-
 func (s *Service) domain(ctx context.Context, id int64) (Domain, error) {
 	var d Domain
 	if err := s.db.WithContext(ctx).Take(&d, id).Error; err != nil {
@@ -457,21 +453,6 @@ func (s *Service) instance(ctx context.Context, db *gorm.DB, id int64) (Instance
 		return Instance{}, notFound(err, ErrInstanceNotFound, "load instance")
 	}
 	return i, nil
-}
-
-// versioned turns a conditional write of an instance into not found or a
-// version conflict.
-func (s *Service) versioned(ctx context.Context, res *gorm.DB, id int64) error {
-	if res.Error != nil {
-		return fmt.Errorf("firewall: write instance %d: %w", id, res.Error)
-	}
-	if res.RowsAffected > 0 {
-		return nil
-	}
-	if _, err := s.instance(ctx, s.db, id); err != nil {
-		return err
-	}
-	return ErrConflict
 }
 
 func (s *Service) currentSnapshot(ctx context.Context, inst Instance) (*Snapshot, error) {
