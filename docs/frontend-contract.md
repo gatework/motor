@@ -4,7 +4,11 @@ What motor-ui changes to talk to this backend instead of the legacy one.
 `docs/capabilities.md` maps every endpoint; this page lists the rules that
 apply everywhere.
 
-## Unchanged
+## Network operations
+
+Network requests use `/api/v1/netops`. Session, IAM, system and jobs are mounted under `/api/v1`. The OpenAPI document in `docs/netops.openapi.yaml` describes the cross-domain activity feed, configuration comparison and raw-script approval.
+
+## Shared response conventions
 
 - Envelope `{requestId, code, msg, data}`; `code === 200` is success.
   `lib/http.ts` keeps unwrapping `data` and turning other codes into
@@ -61,10 +65,23 @@ The login form sends `{username, password, captchaId, captcha}`.
 - Devices: `status`, `role`, `type` strings; manual fields need
   `groupSource` and `classificationSource` (`auto` returns a field to
   sync control).
-- Connections: `GET/PUT devices/:id/connection` with `readReady`,
-  `writeReady` and `reason` instead of `ready`.
+- `GET/PUT devices/:id/connection` returns `readReady` and `reason` for reads,
+  and `writeReady` and `writeReason` for writes. A pending device with working
+  credentials has `readReady=true` and `writeReason=device_pending`.
 - Diagnostics: run IDs are numbers; output is polled from
   `GET diagnostics/:id`.
 - Deploy (legacy "delivery"): `deployments` replaces `network-delivery/orders`;
   a create needs a UUID `requestKey`; execute sends `{version}`; retry sends
   a new `{requestKey}`.
+
+
+## Network operations workflows
+
+| Operator entry | Request and evidence contract |
+|---|---|
+| Device details | `devices/:id/capabilities` includes `connection` and, for authorized Fabric members, `fabricId`. Open a domain directly using the inventory device ID. Quarantine details return the active lease and a page of release receipts. A release submits the exact `occurrenceId` plus a nonblank investigation reason. A stale occurrence returns 409. |
+| Wireless localization | Render controller AP/online/client totals alongside the evidence for the corresponding dimension. Cross-controller MAC matches retain each row's `observedAt` and `coverage`. A partial or expired observation can locate a previous sighting. Only a current complete and identified observation can authorize a managed unblock. |
+| Circuit traffic | Render each A/Z receive/transmit direction independently. Read `state`, `stale` and `partial` as separate fields. An empty series carries no measurement. A fresh sample of zero is a measurement. Utilization uses the configured circuit bandwidth and only fresh usable samples. |
+| Fabric | `segments[].consistent` is true, false or null. Use per-device completeness to identify the leaf requiring collection. `changeKinds` advertises supported increments and blocking reasons. Findings are paginated and can be anchored to an assessment or a finding. |
+| Firewall inventory | `GET firewalls/appliances` already contains device, connection and member summaries. Use the appliance ID for onboarding and the device ID for inventory links. `includeArchived=true` enables historical instance search. `POST appliances/onboard` returns clusters and instance IDs. A subsequent `POST collections` requires collect permission and its own request key. |
+| Firewall review | `activeApplianceId=0` means unconfirmed. The representative changes through a versioned `switchover`, independent of observed roles. `policyContextId` identifies common domain/scope. `latestSnapshot`, `lastObservedAt`, `currentSnapshotId`, `basisUsable` and `basisReason` distinguish recent observation from usable evidence. Archive and lifecycle report links use the original instance, snapshot and job IDs. |

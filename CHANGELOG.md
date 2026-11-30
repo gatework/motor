@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+### Changed
+
+- Use the published Fabric, Wireless, NetOps and Net Connector SDKs for
+  network operations. Update Firemon to use the same NetOps parser.
+
 ### Added
 
 - Project skeleton: configuration, PostgreSQL with goose migrations, Redis,
@@ -39,3 +46,10 @@ All notable changes to this project are documented here. The format follows
 - Firewalls (firemon): domains and instances, SSH capture and offline import
   into snapshots, object browsing with references, policy analysis across a
   domain, and change drafts for review.
+- Physical firewall inventory and HA policy contexts, with operator-confirmed
+  representative members and independent evidence for each snapshot.
+- Target receipts and device quarantine releases record which operation was
+  verified. Partial wireless and fabric observations retain their coverage.
+
+[Unreleased]: https://github.com/gatework/motor/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/gatework/motor/releases/tag/v0.1.0

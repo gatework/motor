@@ -1,17 +1,10 @@
 package app
 
 import (
-	"github.com/gatework/motor/internal/access"
-	"github.com/gatework/motor/internal/circuit"
-	"github.com/gatework/motor/internal/deploy"
-	"github.com/gatework/motor/internal/device"
-	"github.com/gatework/motor/internal/diagnostic"
-	"github.com/gatework/motor/internal/fabric"
-	"github.com/gatework/motor/internal/firewall"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
+	"github.com/gatework/motor/internal/netops"
 	"github.com/gatework/motor/internal/system"
-	"github.com/gatework/motor/internal/wireless"
 )
 
 // Models lists every GORM model. A test checks each against the migrated
@@ -22,16 +15,6 @@ func Models() []any {
 		&iam.Department{}, &iam.Post{}, &iam.UserMFA{}, &iam.RecoveryCode{},
 		&system.Dictionary{}, &system.Entry{}, &system.Setting{}, &system.LoginLog{}, &system.OperationLog{},
 		&job.Job{}, &job.Run{},
-		&device.Device{}, &device.Group{}, &device.SyncState{},
-		&circuit.Circuit{},
-		&access.ConnectionSetting{}, &access.Lease{}, &access.FabricLock{},
-		&diagnostic.Run{},
-		&deploy.Deployment{}, &deploy.Target{}, &deploy.Receipt{}, &deploy.Event{},
-		&wireless.Collection{}, &wireless.Coverage{}, &wireless.AccessPoint{},
-		&wireless.Radio{}, &wireless.BSS{}, &wireless.Client{},
-		&fabric.Fabric{}, &fabric.RuleSet{}, &fabric.Rule{}, &fabric.Member{}, &fabric.Observation{},
-		&fabric.Collection{}, &fabric.CollectionTarget{}, &fabric.Assessment{}, &fabric.Finding{},
-		&fabric.Change{}, &fabric.ChangeTarget{}, &fabric.Receipt{},
 	}
-	return append(models, firewall.Models()...)
+	return append(models, netops.Models()...)
 }

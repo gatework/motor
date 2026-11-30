@@ -412,6 +412,16 @@
     "name": "重试"
   },
   {
+    "key": "network:deploy:approve",
+    "parent": "network:deploy",
+    "name": "审批变更窗口"
+  },
+  {
+    "key": "network:deploy:script",
+    "parent": "network:deploy",
+    "name": "编写原始脚本"
+  },
+  {
     "key": "network:wireless",
     "parent": "network",
     "name": "无线管理"
@@ -425,6 +435,11 @@
     "key": "network:wireless:query",
     "parent": "network:wireless",
     "name": "详情"
+  },
+  {
+    "key": "network:wireless:action",
+    "parent": "network:wireless",
+    "name": "客户端操作"
   },
   {
     "key": "network:wireless:collect",
@@ -477,6 +492,11 @@
     "name": "变更预览"
   },
   {
+    "key": "network:fabric:approve",
+    "parent": "network:fabric",
+    "name": "审批变更"
+  },
+  {
     "key": "network:fabric:execute",
     "parent": "network:fabric",
     "name": "变更执行"
@@ -515,5 +535,20 @@
     "key": "network:firewall:collect",
     "parent": "network:firewall",
     "name": "采集配置"
+  },
+  {
+    "key": "network:firewall:onboard",
+    "parent": "network:firewall",
+    "name": "纳管与主备"
+  },
+  {
+    "key": "network:run",
+    "parent": "network",
+    "name": "运行记录"
+  },
+  {
+    "key": "network:run:list",
+    "parent": "network:run",
+    "name": "查看"
   }
 ]

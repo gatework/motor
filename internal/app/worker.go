@@ -18,20 +18,14 @@ func (a *App) RunWorker(ctx context.Context) error {
 	mux := asynq.NewServeMux()
 	mux.Use(task.Observe(a.log))
 	a.jobRunner.Register(mux)
-	a.net.syncer.Register(mux)
-	a.net.sweeper.Register(mux)
-	a.net.deployer.Register(mux)
-	a.net.wireless.Register(mux)
-	a.net.fabric.Register(mux)
-	a.net.firewall.Register(mux)
-	if err := a.net.syncer.Recover(ctx); err != nil {
+	if err := a.net.RegisterTasks(ctx, mux); err != nil {
 		return err
 	}
 
 	scheduler, err := asynq.NewPeriodicTaskManager(asynq.PeriodicTaskManagerOpts{
 		// Its own connection: the manager closes it on shutdown.
 		RedisConnOpt:               task.RedisOpt(a.cfg.Redis),
-		PeriodicTaskConfigProvider: job.NewSchedule(a.db, a.periodicTasks(), a.log),
+		PeriodicTaskConfigProvider: job.NewSchedule(a.db, a.net.Schedule(), a.log),
 		SyncInterval:               30 * time.Second,
 		SchedulerOpts: &asynq.SchedulerOpts{
 			Location: time.Local,
@@ -57,12 +51,4 @@ func (a *App) RunWorker(ctx context.Context) error {
 	srv.Shutdown()
 	a.log.InfoContext(ctx, "worker stopped")
 	return nil
-}
-
-// periodicTasks lists the fixed housekeeping schedule other domains need.
-func (a *App) periodicTasks() []*asynq.PeriodicTaskConfig {
-	out := []*asynq.PeriodicTaskConfig{a.net.sweeper.Schedule(), a.net.deployer.Schedule()}
-	out = append(out, a.net.wireless.Schedule()...)
-	out = append(out, a.net.fabric.Schedule()...)
-	return append(out, a.net.firewall.Schedule()...)
 }

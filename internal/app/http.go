@@ -51,14 +51,7 @@ func (a *App) Handler() (http.Handler, error) {
 	system.NewHandler(system.NewDictionaries(a.db), a.settings, a.audit, system.NewHost("/"), routeLister(r)).
 		Register(api, authed, a.guard)
 	a.jobs.Register(authed, a.guard)
-	a.net.deviceHandler.Register(authed, a.guard)
-	a.net.accessHandler.Register(authed, a.guard)
-	a.net.circuitHandler.Register(authed, a.guard)
-	a.net.diagnosticHandler.Register(authed, a.guard)
-	a.net.deployHandler.Register(authed, a.guard)
-	a.net.wirelessHandler.Register(authed, a.guard)
-	a.net.fabricHandler.Register(authed, a.guard)
-	a.net.firewallHandler.Register(authed, a.guard)
+	a.net.RegisterRoutes(authed.Group("/netops"), a.guard)
 	return r, nil
 }
 
@@ -91,7 +84,7 @@ func (a *App) Serve(ctx context.Context) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("app: http shutdown: %w", err)
 	}
-	if err := a.net.diagnostics.Shutdown(shutdownCtx); err != nil {
+	if err := a.net.Shutdown(shutdownCtx); err != nil {
 		return err
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {

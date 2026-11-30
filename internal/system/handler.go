@@ -39,6 +39,7 @@ func (h *Handler) Register(public, authed gin.IRoutes, z *authz.Guard) {
 	public.GET("/public/settings", h.publicSettings)
 
 	authed.GET("/dictionaries", z.Require(PermDictionaryList), h.listDictionaries)
+	authed.GET("/dictionaries/:id", z.Require(PermDictionaryList), h.getDictionary)
 	authed.POST("/dictionaries", z.Require(PermDictionaryCreate), h.createDictionary)
 	authed.PUT("/dictionaries/:id", z.Require(PermDictionaryEdit), h.updateDictionary)
 	authed.DELETE("/dictionaries", z.Require(PermDictionaryRemove), h.deleteDictionaries)
@@ -67,6 +68,16 @@ func (h *Handler) listDictionaries(c *gin.Context) {
 	}
 	res, err := h.dictionaries.List(c.Request.Context(), f)
 	httpx.Respond(c, res, err)
+}
+
+func (h *Handler) getDictionary(c *gin.Context) {
+	id, err := httpx.ParamID(c, "id")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	d, err := h.dictionaries.Get(c.Request.Context(), id)
+	httpx.Respond(c, d, err)
 }
 
 func (h *Handler) createDictionary(c *gin.Context) {

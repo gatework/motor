@@ -4,17 +4,18 @@ declared:
   - ./internal/app
   - ./internal/cli
   - ./internal/config
-  - ./internal/access
-  - ./internal/circuit
-  - ./internal/deploy
-  - ./internal/device
-  - ./internal/diagnostic
-  - ./internal/fabric
-  - ./internal/firewall
+  - ./internal/netops
+  - ./internal/netops/access
+  - ./internal/netops/circuit
+  - ./internal/netops/deploy
+  - ./internal/netops/device
+  - ./internal/netops/diagnostic
+  - ./internal/netops/fabric
+  - ./internal/netops/firewall
   - ./internal/iam
   - ./internal/job
   - ./internal/system
-  - ./internal/wireless
+  - ./internal/netops/wireless
   - ./internal/platform/apperr
   - ./internal/platform/audit
   - ./internal/platform/auth
@@ -33,48 +34,48 @@ declared:
 rules:
   - name: the entrypoint only wires the command line
     packages: [./cmd/...]
-    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/wireless, ./internal/fabric, ./internal/firewall]
+    deny: [./internal/app, ./internal/platform/..., ./internal/iam, ./internal/system, ./internal/job, ./internal/netops/...]
 
   - name: infrastructure never depends on business domains or wiring
     packages: [./internal/platform/...]
-    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/wireless, ./internal/fabric, ./internal/firewall]
+    deny: [./internal/app, ./internal/cli, ./internal/iam, ./internal/system, ./internal/job, ./internal/netops/...]
 
   - name: configuration is a leaf
     packages: [./internal/config]
     deny: [./internal/...]
 
   - name: business domains never depend on wiring or commands
-    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/wireless, ./internal/fabric, ./internal/firewall]
+    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
     deny: [./internal/app, ./internal/cli]
 
   - name: platform domains do not reach into each other or into network domains
     packages: [./internal/iam, ./internal/system, ./internal/job]
-    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/device, ./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/wireless, ./internal/fabric, ./internal/firewall]
+    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
 
   - name: the inventory is the network kernel and depends on no other network domain
-    packages: [./internal/device]
-    deny: [./internal/circuit, ./internal/access, ./internal/diagnostic, ./internal/deploy, ./internal/wireless, ./internal/fabric, ./internal/firewall]
+    packages: [./internal/netops/device]
+    deny: [./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
 
   - name: device access serves deployments, never the reverse
-    packages: [./internal/access]
-    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/fabric, ./internal/firewall]
+    packages: [./internal/netops/access]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/firewall]
 
   - name: diagnostics touch no device and no other network domain
-    packages: [./internal/diagnostic]
-    deny: [./internal/device, ./internal/access, ./internal/deploy, ./internal/circuit]
+    packages: [./internal/netops/diagnostic]
+    deny: [./internal/netops/device, ./internal/netops/access, ./internal/netops/deploy, ./internal/netops/circuit]
 
   - name: circuits do not depend on device access
-    packages: [./internal/circuit]
-    deny: [./internal/access]
+    packages: [./internal/netops/circuit]
+    deny: [./internal/netops/access]
 
   - name: wireless reads inventory and device access only
-    packages: [./internal/wireless]
-    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/firewall, ./internal/fabric, ./internal/app, ./internal/cli]
+    packages: [./internal/netops/wireless]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/firewall, ./internal/netops/fabric, ./internal/app, ./internal/cli]
 
   - name: fabrics reach devices only through inventory and device access
-    packages: [./internal/fabric]
-    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/firewall, ./internal/wireless, ./internal/app, ./internal/cli]
+    packages: [./internal/netops/fabric]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/firewall, ./internal/netops/wireless, ./internal/app, ./internal/cli]
 
   - name: firewalls use the inventory and device access, never other network domains
-    packages: [./internal/firewall]
-    deny: [./internal/deploy, ./internal/circuit, ./internal/diagnostic, ./internal/fabric, ./internal/wireless, ./internal/app, ./internal/cli]
+    packages: [./internal/netops/firewall]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/wireless, ./internal/app, ./internal/cli]

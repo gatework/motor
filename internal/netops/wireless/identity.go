@@ -1,0 +1,66 @@
+package wireless
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/facts"
+	"github.com/gatework/wireless/vendors/h3c"
+)
+
+// serialDigest binds evidence to a non-placeholder hardware serial without
+// exposing the probe output or serial in a managed deployment.
+func serialDigest(serial string) string {
+	key := strings.ToUpper(strings.TrimSpace(serial))
+	switch key {
+	case "", "-", "N/A", "NA", "UNKNOWN", "NONE", "UNAVAILABLE", "NOT SPECIFIED":
+		return ""
+	}
+	if strings.Trim(key, "0-:") == "" {
+		return ""
+	}
+	hash := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(hash[:])
+}
+
+func capturedSerial(probe facts.Probe, data capture.Capture) string {
+	outputs := make([]string, 0, len(probe.Commands))
+	for _, command := range probe.Commands {
+		result, ok := data.Output(command)
+		if !ok || !result.OK() {
+			return ""
+		}
+		outputs = append(outputs, result.Normalized())
+	}
+	return parsedSerial(probe, outputs)
+}
+
+func parsedSerial(probe facts.Probe, outputs []string) string {
+	identity, err := probe.Parse(outputs)
+	if err != nil {
+		return ""
+	}
+	return serialDigest(identity.Serial)
+}
+
+func (p ActionPlan) verifyController(ctx context.Context, read ReadCommand) error {
+	probe, ok := facts.Lookup(h3c.Platform)
+	if !ok || p.serialDigest == "" {
+		return ErrActionStale
+	}
+	out := make([]string, 0, len(probe.Commands))
+	for _, command := range probe.Commands {
+		body, err := read(ctx, command)
+		if err != nil {
+			return errUnverified
+		}
+		out = append(out, body)
+	}
+	if parsedSerial(probe, out) != p.serialDigest {
+		return ErrActionStale
+	}
+	return nil
+}

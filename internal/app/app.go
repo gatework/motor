@@ -13,22 +13,15 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
-	"github.com/gatework/motor/internal/access"
-	"github.com/gatework/motor/internal/circuit"
 	"github.com/gatework/motor/internal/config"
-	"github.com/gatework/motor/internal/deploy"
-	"github.com/gatework/motor/internal/device"
-	"github.com/gatework/motor/internal/diagnostic"
-	"github.com/gatework/motor/internal/fabric"
-	"github.com/gatework/motor/internal/firewall"
 	"github.com/gatework/motor/internal/iam"
 	"github.com/gatework/motor/internal/job"
+	"github.com/gatework/motor/internal/netops"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/upload"
 	"github.com/gatework/motor/internal/system"
-	"github.com/gatework/motor/internal/wireless"
 	"github.com/gatework/motor/migrations"
 )
 
@@ -55,7 +48,7 @@ type App struct {
 	jobRunner *job.Runner
 	builtins  job.Builtins
 
-	net network
+	net *netops.Module
 }
 
 // New opens the database and Redis and builds every service. The caller
@@ -90,7 +83,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *App, err 
 	if err = a.buildIAM(ctx); err != nil {
 		return nil, err
 	}
-	if err = a.buildNetwork(); err != nil {
+	if a.net, err = netops.New(cfg, a.db, a.rdb, a.tasks, a.guard, a.log); err != nil {
 		return nil, err
 	}
 	a.jobRunner = job.NewRunner(a.db, a.builtins, a.log)
@@ -118,14 +111,7 @@ func Catalog() []authz.Permission {
 	catalog = append(catalog, iam.Permissions()...)
 	catalog = append(catalog, system.Permissions()...)
 	catalog = append(catalog, job.Permissions()...)
-	catalog = append(catalog, device.Permissions()...)
-	catalog = append(catalog, circuit.Permissions()...)
-	catalog = append(catalog, access.Permissions()...)
-	catalog = append(catalog, diagnostic.Permissions()...)
-	catalog = append(catalog, deploy.Permissions()...)
-	catalog = append(catalog, wireless.Permissions()...)
-	catalog = append(catalog, fabric.Permissions()...)
-	catalog = append(catalog, firewall.Permissions()...)
+	catalog = append(catalog, netops.Permissions()...)
 	return catalog
 }
 

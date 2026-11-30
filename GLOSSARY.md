@@ -11,7 +11,8 @@ _Avoid_: device lock, reservation, claim
 **Quarantine**:
 The state of a device lease whose session outcome is unknown, so the device
 may still hold an unconfirmed change. A quarantined device takes no new work
-until an operator releases it through the API.
+until an operator verifies and releases that specific occurrence. The release
+receipt retains the lease holder, original cause, operator, reason and time.
 _Avoid_: blocked, frozen, stuck lease
 
 **Fabric lock**:
@@ -64,7 +65,8 @@ its traffic items.
 
 **Wireless controller**:
 An inventory device of type `wireless_controller` that manages access points.
-motor reads it; it never writes to it.
+Collections read the controller. A supported H3C client unblock goes through
+an independently approved deployment with evidence before and after execution.
 _Avoid_: AC (in code), WLC (except in device names)
 
 **Collection**:
@@ -96,39 +98,67 @@ _Avoid_: grouping rule (device groups have markers)
 The latest usable evidence of one collection dimension of one device. A
 failed attempt never erases it; evidence whose last attempt failed or that
 is older than twice its interval cannot vouch for the present.
-_Avoid_: snapshot (a go-vxlan snapshot is one collection's raw result)
+_Avoid_: snapshot (a Fabric snapshot holds the data read during one collection)
 
 **Assessment**:
-The result of go-vxlan rules over a fabric's observations. History keeps
-only distinct results; an assessment is complete only when every rule ran
-over every member.
+The result of Fabric checks over a fabric's observations. History keeps
+only distinct results. An assessment is complete when every required check
+ran with usable evidence from all relevant members.
 
 **Fabric change**:
 An increment (`svi_gateway_add`, `vlan_vni_add`, `svi_acl`) copied from a
-standard leaf to target leaves, each target bound to an immutable go-vxlan
+standard leaf to target leaves, each target bound to an immutable Fabric
 execution plan. Executed like a deployment: write intent, receipts, uncertain
 outcome quarantines the device; the first target that fails stops the rest.
 _Avoid_: delivery, work order
 
 ## Firewall
 
+**Firewall appliance**:
+A physical inventory device discovered, managed, ignored or retired by an
+operator. Offboarding archives its instances and keeps their evidence.
+
+**Policy context**:
+One logical policy namespace (such as a Palo Alto virtual system) of a
+firewall cluster, or one offline source. It owns its domain, protected
+zones, protected networks and zone bindings across member changes.
+
 **Firewall instance**:
-One firewall as motor analyses it: an inventory device (or an offline-only
-entry) with its vendor, protected zones and networks, in one **domain**.
+One member's evidence for a policy context, or the evidence of an offline
+source. Snapshots and historical analysis references retain the instance ID.
 
 **Domain**:
-A set of firewall instances that traffic can cross; analyses run over the
-current snapshots of one domain.
+A set of policy contexts whose address spaces an analysis can traverse.
+One cluster can supply contexts to multiple domains.
 
 **Snapshot**:
 One parsed configuration of an instance, stored as a file named by its
 revision under the snapshot directory and projected into PostgreSQL for
-browsing. Only a complete parse or a live capture becomes current.
+browsing. The latest observation may be incomplete. Only a usable complete
+snapshot can become the basis of an analysis or a deployment.
 
 **Analysis**:
 The evaluation of a saved access request against a domain's current
 snapshots, producing a verdict per request row.
 
 **Draft**:
-Policy changes designed from an analysis's gaps, for review. motor never
-pushes a draft to a device.
+Policy changes designed from an analysis's gaps. A verified target can be
+submitted for independent deployment approval and checked again at execution.
+
+**Zone binding**:
+An operator-supplied association of address ranges with a security zone on
+a policy context. Applied alongside the networks inferred from a member's snapshot.
+
+**Convergence**:
+A review of one snapshot for redundant or risky configuration. A cleanup plan
+covers explicitly selected safe findings and is rendered only after Firemon
+verifies policy equivalence.
+
+**Migration**:
+Translation of one snapshot into another vendor's configuration, with explicit
+name mappings and per-item fidelity. The result is prepared for offline review.
+
+**Firewall cluster**:
+A standalone appliance or HA group. An operator confirms its representative
+for queries, designs and deployments. Device-reported roles are observations.
+A member with conflicting or missing HA evidence cannot receive a change.

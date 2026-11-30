@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/authz"
@@ -161,6 +162,24 @@ func (s *Roles) Update(ctx context.Context, actor, id int64, in RoleInput) (Role
 		return RoleView{}, err
 	}
 	return s.Get(ctx, id)
+}
+
+// SetPermissions replaces a role's grants without changing its other fields.
+func (s *Roles) SetPermissions(ctx context.Context, id int64, permissions []string) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var role Role
+		if err := tx.Select("id", "builtin").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&role, id).Error; err != nil {
+			return notFound(err, ErrRoleNotFound)
+		}
+		if role.Builtin {
+			return ErrBuiltinRole
+		}
+		return s.replacePermissions(tx, id, permissions)
+	})
+	if err != nil {
+		return err
+	}
+	return s.guard.Invalidate(ctx)
 }
 
 // SetStatus enables or disables a role.
