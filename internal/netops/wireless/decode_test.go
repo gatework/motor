@@ -18,7 +18,7 @@ import (
 // h3cOutputs answers the H3C collection commands from testdata.
 func h3cOutputs(t *testing.T) map[string]string {
 	t.Helper()
-	out := map[string]string{"screen-length disable": ""}
+	out := map[string]string{"screen-length disable": "", "display version": "H3C Comware Software, Version 7.1.070, Release TEST", "display device manuinfo": "Slot 1 CPU 0:\n DEVICE_SERIAL_NUMBER : WLC-SERIAL-0001\n"}
 	for cmd, file := range map[string]string{
 		"display wlan ap all verbose":  "h3c-aps.txt",
 		"display wlan bss all verbose": "h3c-bsses.txt",

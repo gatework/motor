@@ -2,8 +2,10 @@ package wireless
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/lib/pq"
 	"gorm.io/gorm"
@@ -12,11 +14,18 @@ import (
 
 const insertBatch = 500
 
+var errCollectionFinished = errors.New("wireless: collection already finished")
+
 // store applies a collection's complete dimensions, records coverage and
 // finishes the collection, all in one transaction. Incomplete dimensions
 // leave the stored facts as they were.
 func (s *Service) store(ctx context.Context, c Collection, o observed) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Claim the terminal transition before projecting facts. A late worker must
+		// leave a recovered collection and newer evidence untouched.
+		if err := finish(tx, c.ID, o.status(), o.errorCode(), o.results, o.at); err != nil {
+			return err
+		}
 		requested := func(d string) bool { return slices.Contains(c.Dimensions, d) && o.complete(d) }
 		if requested(DimAccessPoints) {
 			if err := storeAPs(tx, c.ControllerID, o); err != nil {
@@ -43,10 +52,7 @@ func (s *Service) store(ctx context.Context, c Collection, o observed) error {
 				return err
 			}
 		}
-		if err := storeCoverage(tx, c, o); err != nil {
-			return err
-		}
-		return finish(tx, c.ID, o.status(), o.errorCode(), o.results, o.at)
+		return storeCoverage(tx, c, o)
 	})
 }
 
@@ -118,10 +124,13 @@ func storeCoverage(tx *gorm.DB, c Collection, o observed) error {
 		}
 		if r.Status == "complete" {
 			cov.CompleteAt = &o.at
+			if r.Dimension == DimClients {
+				cov.ControllerSerialDigest = o.serialDigest
+			}
 		}
 		rows = append(rows, cov)
 	}
-	update := clause.AssignmentColumns([]string{"status", "record_count", "issues", "collection_id", "observed_at"})
+	update := clause.AssignmentColumns([]string{"status", "record_count", "issues", "collection_id", "observed_at", "controller_serial_digest"})
 	update = append(update, clause.Assignment{
 		Column: clause.Column{Name: "complete_at"},
 		Value:  gorm.Expr("COALESCE(excluded.complete_at, wireless_coverage.complete_at)"),
@@ -137,15 +146,18 @@ func storeCoverage(tx *gorm.DB, c Collection, o observed) error {
 }
 
 // finish records a running collection's outcome.
-func finish(tx *gorm.DB, id int64, status CollectionStatus, code string, results []DimensionResult, at any) error {
+func finish(tx *gorm.DB, id int64, status CollectionStatus, code string, results []DimensionResult, at time.Time) error {
 	if results == nil {
 		results = []DimensionResult{}
 	}
-	err := tx.Model(&Collection{}).Where("id = ? AND status = ?", id, CollectionRunning).Updates(map[string]any{
+	res := tx.Model(&Collection{}).Where("id = ? AND status = ?", id, CollectionRunning).Updates(map[string]any{
 		"status": status, "error_code": code, "results": jsonValue(results), "finished_at": at,
-	}).Error
-	if err != nil {
-		return fmt.Errorf("wireless: finish collection %d: %w", id, err)
+	})
+	if res.Error != nil {
+		return fmt.Errorf("wireless: finish collection %d: %w", id, res.Error)
+	}
+	if res.RowsAffected != 1 {
+		return errCollectionFinished
 	}
 	return nil
 }

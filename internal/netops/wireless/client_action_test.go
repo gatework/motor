@@ -24,6 +24,13 @@ func TestRestoreReviewedClient(t *testing.T) {
 	if err := f.db.Create(&c).Error; err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.svc.PlanAction(t.Context(), c.ID, action.KindUnblock); !errors.Is(err, ErrActionStale) {
+		t.Fatalf("no coverage = %v", err)
+	}
+	cov := Coverage{ControllerSerialDigest: serialDigest(f.wlc.Serial), ControllerID: c.ControllerID, Dimension: DimClients, Status: "complete", ObservedAt: c.ObservedAt, CompleteAt: &c.ObservedAt, Issues: []string{}}
+	if err := f.db.Create(&cov).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, kind := range []action.Kind{action.KindKick, action.KindBlock} {
 		review, err := f.svc.PlanAction(t.Context(), c.ID, kind)
 		if err != nil || review.Mode != "manualReview" || len(review.Commands) != 0 {
@@ -40,6 +47,9 @@ func TestRestoreReviewedClient(t *testing.T) {
 	const header = "MAC address      Duration\n"
 	body := header + "0200-5e10-0001  permanent\n"
 	read := func(_ context.Context, cmd string) (string, error) {
+		if cmd == "display version" || cmd == "display device manuinfo" {
+			return f.outputs[cmd], nil
+		}
 		if cmd != p.Readback {
 			t.Fatalf("read %q", cmd)
 		}
@@ -63,13 +73,26 @@ func TestRestoreReviewedClient(t *testing.T) {
 	if done, _, err := p.CheckBefore(t.Context(), read); !done || err != nil {
 		t.Fatalf("already restored = %v, %v", done, err)
 	}
+	f.outputs["display device manuinfo"] = "DEVICE_SERIAL_NUMBER : replacement"
+	if _, _, err := p.CheckBefore(t.Context(), read); !errors.Is(err, ErrActionStale) {
+		t.Fatalf("different chassis = %v", err)
+	}
+	if err := verify(t.Context()); !errors.Is(err, ErrActionStale) {
+		t.Fatalf("readback on different chassis = %v", err)
+	}
 	original := p.ActionSubject
-	if err := f.db.Model(&c).Update("observed_at", c.ObservedAt.Add(time.Minute)).Error; err != nil {
+	original.MAC = "02:00:5e:10:00:02"
+	if p.Matches(original) {
+		t.Fatal("different client matched")
+	}
+	if err := f.db.Model(&cov).Update("status", "partial").Error; err != nil {
 		t.Fatal(err)
 	}
-	p, err = f.svc.PlanAction(t.Context(), c.ID, action.KindUnblock)
-	if err != nil || p.Matches(original) {
-		t.Fatalf("different observation matched: %v", err)
+	if _, err := f.svc.PlanAction(t.Context(), c.ID, action.KindUnblock); !errors.Is(err, ErrActionStale) {
+		t.Fatalf("partial coverage = %v", err)
+	}
+	if err := f.db.Model(&cov).Update("status", "complete").Error; err != nil {
+		t.Fatal(err)
 	}
 	if err := f.db.Model(&c).Update("observed_at", c.ObservedAt.Add(-48*time.Hour)).Error; err != nil {
 		t.Fatal(err)

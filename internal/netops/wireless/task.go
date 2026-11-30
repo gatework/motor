@@ -15,6 +15,7 @@ import (
 
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/facts"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/wireless/vendors/h3c"
 
@@ -101,21 +102,8 @@ func (r *Runner) collect(ctx context.Context, t *asynq.Task) error {
 	if err != nil || !ok {
 		return err
 	}
-	o, code := r.read(ctx, c)
-	if code == "device_busy" && retriesLeft(ctx) {
-		return r.requeue(ctx, c.ID)
-	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
-	defer cancel()
-	if code != "" {
-		r.fail(sctx, c.ID, code)
-		return nil
-	}
-	if err := r.svc.store(sctx, c, o); err != nil {
-		r.log.ErrorContext(sctx, "wireless collection not stored", slog.Int64("collection_id", c.ID), slog.Any("error", err))
-		r.fail(sctx, c.ID, "store_failed")
-	}
-	return nil
+	return r.collectEvidence(ctx, c)
+
 }
 
 // claim moves a queued collection to running.
@@ -136,33 +124,43 @@ func (r *Runner) claim(ctx context.Context, id int64) (Collection, bool, error) 
 	return c, true, nil
 }
 
-// read collects the controller under a read lease. It returns the decoded
-// evidence, or the code of the failure that prevented reading.
-func (r *Runner) read(ctx context.Context, c Collection) (observed, string) {
+// collectEvidence keeps the read lease until the facts and their coverage are committed.
+func (r *Runner) collectEvidence(ctx context.Context, c Collection) error {
 	target, err := r.resolver.Resolve(ctx, c.ControllerID, access.ModeRead)
 	if err != nil {
-		return observed{}, "device_not_ready"
+		return r.record(ctx, c, failedCollection(c.Dimensions, r.svc.now(), "device_not_ready"))
 	}
 	if target.Device.Type != ControllerType {
-		return observed{}, "not_a_controller"
+		return r.record(ctx, c, failedCollection(c.Dimensions, r.svc.now(), "not_a_controller"))
 	}
 	if target.Profile != h3c.Platform {
-		return unsupportedCollection(c.Dimensions, r.svc.now()), ""
+		return r.record(ctx, c, unsupportedCollection(c.Dimensions, r.svc.now()))
 	}
 	holder := "wireless.collection:" + strconv.FormatInt(c.ID, 10)
 	if err := r.leases.Acquire(ctx, c.ControllerID, holder, r.svc.cfg.CollectTimeout+5*time.Minute); err != nil {
+		code := "device_busy"
 		if errors.Is(err, access.ErrQuarantined) {
-			return observed{}, "device_quarantined"
+			code = "device_quarantined"
+		} else if retriesLeft(ctx) {
+			return r.requeue(ctx, c.ID)
 		}
-		return observed{}, "device_busy"
+		return r.record(ctx, c, failedCollection(c.Dimensions, r.svc.now(), code))
 	}
 	o := r.snapshot(ctx, c, target)
-	// Collection only reads, so the device is in a known state whatever
-	// happened to the session.
-	if rerr := r.leases.Release(ctx, c.ControllerID, holder, access.OutcomeKnown, ""); rerr != nil {
-		r.log.WarnContext(ctx, "wireless lease release failed", slog.Int64("collection_id", c.ID), slog.Any("error", rerr))
+	err = r.record(ctx, c, o)
+	return errors.Join(err, r.leases.Release(ctx, c.ControllerID, holder, access.OutcomeKnown, ""))
+}
+
+// record also invalidates previous coverage on a terminal read failure.
+func (r *Runner) record(ctx context.Context, c Collection, o observed) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	defer cancel()
+	err := r.svc.store(ctx, c, o)
+	if err == nil || errors.Is(err, errCollectionFinished) {
+		return nil
 	}
-	return o, ""
+	fallback := r.svc.store(ctx, c, failedCollection(c.Dimensions, r.svc.now(), "store_failed"))
+	return errors.Join(err, fallback)
 }
 
 func (r *Runner) snapshot(ctx context.Context, c Collection, target access.Target) observed {
@@ -176,12 +174,20 @@ func (r *Runner) snapshot(ctx context.Context, c Collection, target access.Targe
 	prompt := session.Prompt()
 	vendor := h3c.New(h3c.Options{})
 	commands := vendor.CollectCommands(wirelessDimensions(c.Dimensions)...)
+	probe, identify := facts.Lookup(target.Profile)
+	identify = identify && slices.Contains(c.Dimensions, DimClients)
+	if identify {
+		commands = append(commands, probe.Commands...)
+	}
 	raw, readErr := session.Collect(ctx, commands)
 	closeErr := session.Close()
 	if prompt == "" || !captureAtPrompt(raw, prompt) {
 		return failedCollection(c.Dimensions, r.svc.now(), "controller_prompt_mismatch")
 	}
 	o := decodeCapture(ctx, vendor, raw, c.Dimensions, r.svc.now())
+	if identify && readErr == nil && closeErr == nil {
+		o.serialDigest = capturedSerial(probe, raw)
+	}
 	if readErr != nil || closeErr != nil {
 		o.sessionCode = string(failure.Primary(errors.Join(readErr, closeErr)))
 	}
@@ -228,12 +234,6 @@ func (r *Runner) requeue(ctx context.Context, id int64) error {
 	return errBusy
 }
 
-func (r *Runner) fail(ctx context.Context, id int64, code string) {
-	if err := finish(r.svc.db.WithContext(ctx), id, CollectionFailed, code, nil, r.svc.now()); err != nil {
-		r.log.ErrorContext(ctx, "wireless collection outcome not recorded", slog.Int64("collection_id", id), slog.Any("error", err))
-	}
-}
-
 // schedule queues a collection of every active controller that has none
 // queued or running.
 func (r *Runner) schedule(ctx context.Context, _ *asynq.Task) error {
@@ -259,11 +259,14 @@ func (r *Runner) schedule(ctx context.Context, _ *asynq.Task) error {
 func (r *Runner) recover(ctx context.Context, _ *asynq.Task) error {
 	now := r.svc.now()
 	db := r.svc.db.WithContext(ctx)
-	err := db.Model(&Collection{}).
-		Where("status = ? AND started_at < ?", CollectionRunning, now.Add(-(r.svc.cfg.CollectTimeout + 5*time.Minute))).
-		Updates(map[string]any{"status": CollectionFailed, "error_code": "interrupted", "finished_at": now}).Error
-	if err != nil {
+	var expired []Collection
+	if err := db.Where("status = ? AND started_at < ?", CollectionRunning, now.Add(-(r.svc.cfg.CollectTimeout + 5*time.Minute))).Find(&expired).Error; err != nil {
 		return fmt.Errorf("wireless: recover collections: %w", err)
+	}
+	for _, c := range expired {
+		if err := r.svc.store(ctx, c, failedCollection(c.Dimensions, now, "interrupted")); err != nil && !errors.Is(err, errCollectionFinished) {
+			return err
+		}
 	}
 	var queued []int64
 	if err := db.Model(&Collection{}).Where("status = ? AND created_at < ?", CollectionQueued, now.Add(-time.Minute)).

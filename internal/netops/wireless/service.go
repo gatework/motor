@@ -116,10 +116,12 @@ type ControllerFilter struct {
 type ControllerRow struct {
 	device.Device
 
-	AccessPoints   int64       `json:"accessPoints"`
-	OnlineAPs      int64       `json:"onlineAccessPoints"`
-	Clients        int64       `json:"clients"`
-	LastCollection *Collection `json:"lastCollection"`
+	AccessPoints   int64         `json:"accessPoints"`
+	OnlineAPs      int64         `json:"onlineAccessPoints"`
+	Clients        int64         `json:"clients"`
+	LastCollection *Collection   `json:"lastCollection"`
+	APCoverage     *CoverageView `json:"apCoverage"`
+	ClientCoverage *CoverageView `json:"clientCoverage"`
 }
 
 // CoverageView is a dimension's coverage with its freshness.
@@ -286,7 +288,28 @@ func (s *Service) coverage(ctx context.Context, id int64) ([]CoverageView, error
 	cutoff := s.now().Add(-s.cfg.StaleAfter)
 	out := make([]CoverageView, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, CoverageView{Coverage: c, Stale: c.CompleteAt == nil || c.CompleteAt.Before(cutoff)})
+		out = append(out, coverageView(c, cutoff))
+	}
+	return out, nil
+}
+
+func coverageView(c Coverage, cutoff time.Time) CoverageView {
+	return CoverageView{Coverage: c, Stale: c.CompleteAt == nil || c.CompleteAt.Before(cutoff)}
+}
+
+// clientCoverage loads one batch for the paged client search and action review.
+func (s *Service) clientCoverage(ctx context.Context, ids []int64) (map[int64]CoverageView, error) {
+	out := make(map[int64]CoverageView, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []Coverage
+	if err := s.db.WithContext(ctx).Where("controller_id IN ? AND dimension = ?", ids, DimClients).Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("wireless: client coverage: %w", err)
+	}
+	cutoff := s.now().Add(-s.cfg.StaleAfter)
+	for _, c := range rows {
+		out[c.ControllerID] = coverageView(c, cutoff)
 	}
 	return out, nil
 }
@@ -339,6 +362,21 @@ func (s *Service) summaries(ctx context.Context, ids []int64) (map[int64]Control
 	if err := db.Raw("SELECT DISTINCT ON (controller_id) * FROM wireless_collections WHERE controller_id IN ? "+
 		"ORDER BY controller_id, id DESC", ids).Scan(&last).Error; err != nil {
 		return nil, fmt.Errorf("wireless: last collections: %w", err)
+	}
+	var coverage []Coverage
+	if err := db.Where("controller_id IN ? AND dimension IN ?", ids, []string{DimAccessPoints, DimClients}).Find(&coverage).Error; err != nil {
+		return nil, fmt.Errorf("wireless: controller summary coverage: %w", err)
+	}
+	cutoff := s.now().Add(-s.cfg.StaleAfter)
+	for _, c := range coverage {
+		row := out[c.ControllerID]
+		ev := coverageView(c, cutoff)
+		if c.Dimension == DimClients {
+			row.ClientCoverage = &ev
+		} else {
+			row.APCoverage = &ev
+		}
+		out[c.ControllerID] = row
 	}
 	for _, a := range aps {
 		r := out[a.ControllerID]

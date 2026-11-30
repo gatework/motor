@@ -45,7 +45,8 @@ type ClientSearch struct {
 type ClientRow struct {
 	Client
 
-	ControllerName string `json:"controllerName"`
+	ControllerName string        `json:"controllerName"`
+	Coverage       *CoverageView `json:"coverage"`
 }
 
 // APDetail is an AP with its radios, BSSes and clients.
@@ -103,8 +104,17 @@ func (s *Service) SearchClients(ctx context.Context, f ClientSearch) (page.Resul
 	if err != nil {
 		return page.Result[ClientRow]{}, fmt.Errorf("wireless: client controllers: %w", err)
 	}
+	coverage, err := s.clientCoverage(ctx, ids)
+	if err != nil {
+		return page.Result[ClientRow]{}, err
+	}
 	return page.Map(res, func(c Client) ClientRow {
-		return ClientRow{Client: c, ControllerName: names[c.ControllerID].Name}
+		row := ClientRow{Client: c, ControllerName: names[c.ControllerID].Name}
+		if ev, ok := coverage[c.ControllerID]; ok {
+			ev.Stale = ev.Stale || ev.CompleteAt == nil || !ev.CompleteAt.Equal(c.ObservedAt)
+			row.Coverage = &ev
+		}
+		return row
 	}), nil
 }
 

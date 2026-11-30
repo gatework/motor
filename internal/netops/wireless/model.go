@@ -63,14 +63,15 @@ type DimensionResult struct {
 
 // Coverage is the latest outcome of one dimension of a controller.
 type Coverage struct {
-	ControllerID int64          `json:"-" gorm:"primaryKey"`
-	Dimension    string         `json:"dimension" gorm:"primaryKey"`
-	Status       string         `json:"status"`
-	RecordCount  int            `json:"recordCount"`
-	Issues       pq.StringArray `json:"issues" gorm:"type:text[]"`
-	CollectionID *int64         `json:"collectionId"`
-	ObservedAt   time.Time      `json:"observedAt"`
-	CompleteAt   *time.Time     `json:"completeAt"`
+	ControllerSerialDigest string         `json:"-"`
+	ControllerID           int64          `json:"-" gorm:"primaryKey"`
+	Dimension              string         `json:"dimension" gorm:"primaryKey"`
+	Status                 string         `json:"status"`
+	RecordCount            int            `json:"recordCount"`
+	Issues                 pq.StringArray `json:"issues" gorm:"type:text[]"`
+	CollectionID           *int64         `json:"collectionId"`
+	ObservedAt             time.Time      `json:"observedAt"`
+	CompleteAt             *time.Time     `json:"completeAt"`
 }
 
 // TableName implements gorm's tabler.

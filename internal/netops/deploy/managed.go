@@ -26,6 +26,7 @@ type ManagedPlan struct {
 // ManagedSession reads and writes through the same leased device connection.
 type ManagedSession interface {
 	Session
+	Prompt() string
 	Config(ctx context.Context) (string, error)
 	ReadCommand(ctx context.Context, command string) (string, error)
 	CommitScript(ctx context.Context, script access.Script) (access.Result, error)

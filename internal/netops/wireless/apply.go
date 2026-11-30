@@ -24,11 +24,12 @@ const maxIssueCodes = 20
 
 // observed is a typed controller snapshot and the results of its requested dimensions.
 type observed struct {
-	snapshot    *sdk.Snapshot
-	at          time.Time
-	results     []DimensionResult
-	lldp        map[string][]Neighbor // only successfully read APs
-	sessionCode string
+	snapshot     *sdk.Snapshot
+	at           time.Time
+	results      []DimensionResult
+	lldp         map[string][]Neighbor // only successfully read APs
+	serialDigest string
+	sessionCode  string
 }
 
 func wirelessDimensions(dims []string) []evidence.Dimension {

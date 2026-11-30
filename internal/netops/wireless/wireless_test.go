@@ -65,7 +65,7 @@ func setup(t *testing.T) *fixture {
 	db := dbtest.New(t)
 	f := &fixture{db: db, tasks: &fakeTasks{}, leases: access.NewLeases(db), outputs: h3cOutputs(t)}
 	for _, d := range []*device.Device{
-		{IP: "10.8.0.1", Name: "SZX9-WLC01", Vendor: "h3c", Type: ControllerType, Role: ControllerType},
+		{IP: "10.8.0.1", Name: "SZX9-WLC01", Serial: "WLC-SERIAL-0001", Vendor: "h3c", Type: ControllerType, Role: ControllerType},
 		{IP: "10.8.0.2", Name: "SZX9-SW01", Vendor: "h3c", Type: "switch", Role: "access_switch"},
 	} {
 		d.Status, d.GroupSource, d.ClassificationSource, d.Version = device.StatusActive, device.SourceAuto, device.SourceAuto, 1
@@ -140,6 +140,10 @@ func TestCollection_StoresCompleteEvidence(t *testing.T) {
 		t.Errorf("supported (-want +got):\n%s", diff)
 	}
 
+	planCoverage, err := f.svc.clientCoverage(ctx, []int64{f.wlc.ID})
+	if err != nil || planCoverage[f.wlc.ID].ControllerSerialDigest != serialDigest(f.wlc.Serial) {
+		t.Fatalf("collected controller identity missing: %v", err)
+	}
 	// The lease was released: the device is free again.
 	if err := f.leases.Acquire(ctx, f.wlc.ID, "probe", time.Minute); err != nil {
 		t.Fatalf("lease after collection: %v", err)
@@ -211,6 +215,15 @@ func TestCollection_IncompleteKeepsFactsAndMetadataSurvives(t *testing.T) {
 	clients, err := f.svc.Clients(ctx, f.wlc.ID, ResourceFilter{})
 	if err != nil || clients.Count != 2 {
 		t.Fatalf("clients after failed read = %d, %v; want the last complete 2", clients.Count, err)
+	}
+	locations, err := f.svc.SearchClients(ctx, ClientSearch{})
+	if err != nil || len(locations.List) == 0 {
+		t.Fatalf("retained clients: %+v, %v", locations, err)
+	}
+	for _, row := range locations.List {
+		if row.Coverage == nil || row.Coverage.Status == "complete" || row.Coverage.CompleteAt == nil || !row.Coverage.CompleteAt.Equal(row.ObservedAt) {
+			t.Fatalf("retained client lacks latest dimension outcome: %+v", row)
+		}
 	}
 	analysis, err := f.svc.Analyze(ctx, f.wlc.ID)
 	if err != nil {

@@ -30,14 +30,15 @@ type ActionSubject struct {
 // ActionPlan is a station review. Only unblock produces a deployable change.
 type ActionPlan struct {
 	ActionSubject
-	ClientID int64       `json:"clientId"`
-	Kind     action.Kind `json:"kind"`
-	APName   string      `json:"apName"`
-	SSID     string      `json:"ssid"`
-	Mode     string      `json:"mode"`
-	Commands []string    `json:"commands,omitempty"`
-	Readback string      `json:"readback,omitempty"`
-	change   action.Change
+	ClientID     int64       `json:"clientId"`
+	Kind         action.Kind `json:"kind"`
+	APName       string      `json:"apName"`
+	SSID         string      `json:"ssid"`
+	Mode         string      `json:"mode"`
+	Commands     []string    `json:"commands,omitempty"`
+	Readback     string      `json:"readback,omitempty"`
+	serialDigest string
+	change       action.Change
 }
 
 var (
@@ -71,17 +72,27 @@ func (s *Service) PlanAction(ctx context.Context, clientID int64, kind action.Ki
 	if err != nil || mac.IsZero() || !mac.Unicast() {
 		return ActionPlan{}, ErrActionStale
 	}
-	p := ActionPlan{ControllerID: d.ID, MAC: mac.String(), ObservedAt: c.ObservedAt,
-		Profile: conn.Profile, ConnectionVersion: conn.Version, ClientID: c.ID, Kind: kind, Mode: "manualReview", APName: c.APName, SSID: c.SSID}
+	subject := ActionSubject{ControllerID: d.ID, MAC: mac.String(), ObservedAt: c.ObservedAt,
+		Profile: conn.Profile, ConnectionVersion: conn.Version}
+	p := ActionPlan{ActionSubject: subject, ClientID: c.ID, Kind: kind, Mode: "manualReview", APName: c.APName, SSID: c.SSID}
 	if kind != action.KindUnblock {
 		return p, nil
 	}
 	if conn.Profile != h3c.Platform || !conn.WriteReady {
 		return ActionPlan{}, errActionUnsupported
 	}
-	if c.ObservedAt.IsZero() || c.ObservedAt.Before(s.now().Add(-s.cfg.StaleAfter)) {
+	coverage, err := s.clientCoverage(ctx, []int64{d.ID})
+	if err != nil {
+		return ActionPlan{}, err
+	}
+	ev := coverage[d.ID]
+	if ev.Status != "complete" || ev.Stale || ev.CompleteAt == nil || !ev.CompleteAt.Equal(c.ObservedAt) || !ev.ObservedAt.Equal(c.ObservedAt) {
 		return ActionPlan{}, ErrActionStale
 	}
+	if ev.ControllerSerialDigest == "" || ev.ControllerSerialDigest != serialDigest(d.Serial) {
+		return ActionPlan{}, ErrActionStale
+	}
+	p.serialDigest = ev.ControllerSerialDigest
 	addr, err := netip.ParseAddr(d.IP)
 	if err != nil {
 		return ActionPlan{}, ErrActionStale
@@ -129,6 +140,9 @@ func (p ActionPlan) CheckBefore(ctx context.Context, read ReadCommand) (bool, fu
 }
 
 func (p ActionPlan) observe(ctx context.Context, read ReadCommand) (action.State, error) {
+	if err := p.verifyController(ctx, read); err != nil {
+		return action.State{}, err
+	}
 	body, err := read(ctx, p.Readback)
 	if err != nil {
 		return action.State{}, fmt.Errorf("wireless: read static blacklist: %w", err)
