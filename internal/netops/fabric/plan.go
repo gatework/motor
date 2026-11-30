@@ -94,6 +94,23 @@ type targetPlan struct {
 	reason string
 }
 
+// ChangeCapability states whether a change kind can be verified by the current SDK.
+type ChangeCapability struct {
+	Kind      string `json:"kind"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+const aclVerificationUnsupported = "acl_verification_unsupported"
+
+func changeCapabilities() []ChangeCapability {
+	return []ChangeCapability{
+		{Kind: kindVLANVNI, Available: true},
+		{Kind: kindSVIGateway, Available: true},
+		{Kind: kindSVIACL, Reason: aclVerificationUnsupported},
+	}
+}
+
 // ChangeCandidates classifies the targets of an increment against their
 // current evidence. It creates nothing.
 func (s *Service) ChangeCandidates(ctx context.Context, fabricID int64, spec ChangeSpec) (Candidates, error) {
@@ -249,7 +266,7 @@ func targetChange(cfg *fabricdevice.Config, spec ChangeSpec, src source) targetP
 	if spec.Kind == kindSVIACL {
 		// The SDK counts ACL entries without representing their rules and
 		// dependencies, so an identical ACL cannot be proven.
-		return blockedPlan(0, "acl_verification_unsupported")
+		return blockedPlan(0, aclVerificationUnsupported)
 	}
 	vni := sdk.VNI(spec.VNI)
 	if !vni.Valid() {

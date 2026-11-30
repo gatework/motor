@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"gorm.io/gorm"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/task"
@@ -32,6 +33,7 @@ const (
 type Leaser interface {
 	Acquire(ctx context.Context, deviceID int64, holder string, ttl time.Duration) error
 	Release(ctx context.Context, deviceID int64, holder string, outcome access.Outcome, reason string) error
+	ReleaseWithResult(ctx context.Context, deviceID int64, holder string, outcome access.Outcome, reason string, record func(*gorm.DB) error) error
 	LockFabric(ctx context.Context, fabricID int64, holder string, ttl time.Duration) error
 	UnlockFabric(ctx context.Context, fabricID int64, holder string) error
 }

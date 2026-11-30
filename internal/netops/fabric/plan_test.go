@@ -227,3 +227,23 @@ func TestSnapshotOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestSegmentConsistencyRequiresEveryLeaf(t *testing.T) {
+	t.Parallel()
+	devices := []SegmentDevice{{DeviceID: 1, Role: "leaf", Complete: true}, {DeviceID: 2, Role: "leaf", Complete: true}, {DeviceID: 3, Role: "border"}}
+	cells := []SegmentCell{{DeviceID: 1, VRF: "tenant"}, {DeviceID: 2, VRF: "tenant"}}
+	if result := consistent(cells, devices); result == nil || !*result {
+		t.Fatalf("complete matching leaves with an unobserved border = %v", result)
+	}
+	devices = append(devices, SegmentDevice{DeviceID: 4, Role: "leaf"})
+	if result := consistent(cells, devices); result != nil {
+		t.Fatalf("unobserved required leaf gave a conclusion %v", *result)
+	}
+	cells[1].VRF = "other"
+	if result := consistent(cells, devices); result == nil || *result {
+		t.Fatalf("observed mismatch and unobserved leaf = %v", result)
+	}
+	if result := consistent(cells[:1], devices); result == nil || *result {
+		t.Fatalf("VNI absent on a fully observed leaf = %v", result)
+	}
+}

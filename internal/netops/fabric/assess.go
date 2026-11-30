@@ -32,6 +32,7 @@ type FindingFilter struct {
 	page.Query
 
 	AssessmentID int64  `form:"assessmentId"`
+	FindingID    int64  `form:"findingId" binding:"min=0"`
 	Severity     string `form:"severity"`
 	Scope        string `form:"scope"`
 	DeviceID     int64  `form:"deviceId"`
@@ -95,7 +96,7 @@ func (s *Service) Assessments(ctx context.Context, fabricID int64, q page.Query)
 // Findings returns one page of findings, most severe first.
 func (s *Service) Findings(ctx context.Context, fabricID int64, f FindingFilter) (page.Result[Finding], error) {
 	assessmentID := f.AssessmentID
-	if assessmentID == 0 {
+	if assessmentID == 0 && f.FindingID == 0 {
 		a, err := s.latestAssessment(ctx, fabricID)
 		if err != nil {
 			return page.Result[Finding]{}, err
@@ -109,7 +110,13 @@ func (s *Service) Findings(ctx context.Context, fabricID int64, f FindingFilter)
 		assessmentID = a.ID
 	}
 	q := s.db.WithContext(ctx).Model(&Finding{}).
-		Where("assessment_id = ? AND assessment_id IN (SELECT id FROM fabric_assessments WHERE fabric_id = ?)", assessmentID, fabricID)
+		Where("assessment_id IN (SELECT id FROM fabric_assessments WHERE fabric_id = ?)", fabricID)
+	if assessmentID > 0 {
+		q = q.Where("assessment_id = ?", assessmentID)
+	}
+	if f.FindingID > 0 {
+		q = q.Where("id = ?", f.FindingID)
+	}
 	for _, c := range []struct{ col, v string }{
 		{"severity", f.Severity}, {"scope", f.Scope}, {"rule", f.Rule}, {"category", f.Category},
 	} {

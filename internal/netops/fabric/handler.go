@@ -49,6 +49,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.PUT("/fabrics/members/:deviceId", z.Require(PermEdit), h.setMember)
 	r.GET("/fabrics/endpoints", z.Require(PermQuery), h.endpoints)
 	r.GET("/fabrics/collections/:collectionId", z.Require(PermQuery), h.collection)
+	r.GET("/devices/:id/fabric-change-targets/:targetId", z.Require(PermQuery), h.deviceChangeTarget)
 	r.GET("/fabrics/changes/:changeId", z.Require(PermQuery), h.change)
 	r.PUT("/fabrics/changes/:changeId/approval", z.Require(PermApprove), h.approve)
 	r.POST("/fabrics/changes/:changeId/execute", z.Require(PermExecute), h.execute)
@@ -362,4 +363,19 @@ func pagedID(c *gin.Context) (int64, page.Query, bool) {
 		return 0, page.Query{}, false
 	}
 	return id, q, true
+}
+
+func (h *Handler) deviceChangeTarget(c *gin.Context) {
+	deviceID, err := httpx.ParamID(c, "id")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	targetID, err := httpx.ParamID(c, "targetId")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	id, err := h.svc.ChangeForTarget(c.Request.Context(), deviceID, targetID)
+	httpx.Respond(c, id, err)
 }

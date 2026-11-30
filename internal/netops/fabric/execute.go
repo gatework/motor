@@ -22,6 +22,7 @@ import (
 	"github.com/gatework/netops/failure"
 
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/platform/database"
 )
 
 const maxReceiptOutput = 64 << 10
@@ -70,10 +71,8 @@ func (r *Runner) change(ctx context.Context, t *asynq.Task) error {
 	if !ch.approvedAt(now) {
 		return r.closeChange(ctx, ch.ID, "approval_window_closed")
 	}
-	attempted := r.runTargets(ctx, ch.ID)
-	if err := r.closeChange(ctx, ch.ID, "stopped"); err != nil {
-		return err
-	}
+	attempted, runErr := r.runTargets(ctx, ch.ID)
+	closeErr := r.closeChange(ctx, ch.ID, "stopped")
 	if attempted {
 		// Refresh the evidence the change made stale.
 		_, err := r.svc.queueCollection(context.WithoutCancel(ctx), ch.FabricID, ModeAll, TriggerChange, nil, nil)
@@ -81,78 +80,75 @@ func (r *Runner) change(ctx context.Context, t *asynq.Task) error {
 			r.log.WarnContext(ctx, "fabric collection after change not queued", slog.Int64("change_id", ch.ID), slog.Any("error", err))
 		}
 	}
-	return nil
+	return errors.Join(runErr, closeErr)
 }
 
 // runTargets applies pending targets in order until one does not succeed
 // or the change is cancelled. It reports whether any write was attempted.
-func (r *Runner) runTargets(ctx context.Context, changeID int64) bool {
+func (r *Runner) runTargets(ctx context.Context, changeID int64) (bool, error) {
 	attempted := false
 	for {
 		var cur Change
-		if err := r.svc.db.WithContext(ctx).Select("cancel_requested").Take(&cur, changeID).Error; err != nil || cur.CancelRequested {
-			return attempted
+		if err := r.svc.db.WithContext(ctx).Select("cancel_requested").Take(&cur, changeID).Error; err != nil {
+			return attempted, fmt.Errorf("fabric: read running change %d: %w", changeID, err)
+		}
+		if cur.CancelRequested {
+			return attempted, nil
 		}
 		var tg ChangeTarget
 		err := r.svc.db.WithContext(ctx).Where("change_id = ? AND status = ?", changeID, ChangeTargetPending).
 			Order("position").Limit(1).Take(&tg).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return attempted, nil
+		}
 		if err != nil {
-			return attempted // no pending target left, or the database is gone: recovery settles the rest
+			return attempted, fmt.Errorf("fabric: next target of change %d: %w", changeID, err)
 		}
 		res := r.svc.db.WithContext(ctx).Model(&ChangeTarget{}).Where("id = ? AND status = ?", tg.ID, ChangeTargetPending).
 			Updates(map[string]any{"status": ChangeTargetRunning, "started_at": r.svc.now()})
-		if res.Error != nil || res.RowsAffected == 0 {
-			return attempted
+		if err := database.Affected(res, ErrChangeConflict); err != nil {
+			return attempted, fmt.Errorf("fabric: claim target %d: %w", tg.ID, err)
 		}
-		o := r.apply(ctx, tg)
+		o, holder := r.apply(ctx, tg)
 		attempted = attempted || o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain
-		r.finishTarget(ctx, tg.ID, o)
+		if err := r.finishTarget(ctx, tg, o, holder); err != nil {
+			return attempted, err
+		}
 		if o.status != ChangeTargetSucceeded {
-			return attempted
+			return attempted, nil
 		}
 	}
 }
 
 // apply runs one target under its device lease. It never returns an
-// error: every failure is an outcome to record.
-func (r *Runner) apply(ctx context.Context, tg ChangeTarget) outcome {
+// error. A nonempty holder keeps the device reserved until finishTarget commits.
+func (r *Runner) apply(ctx context.Context, tg ChangeTarget) (outcome, string) {
 	plan, err := decodePlan(tg)
 	if err != nil {
-		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}
+		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, ""
 	}
 	resolved, err := r.svc.resolver.Resolve(ctx, tg.DeviceID, access.ModeWrite)
 	if err != nil {
-		return outcome{status: ChangeTargetFailed, code: "device_not_ready"}
+		return outcome{status: ChangeTargetFailed, code: "device_not_ready"}, ""
 	}
 	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile {
-		return outcome{status: ChangeTargetFailed, code: "device_changed"}
+		return outcome{status: ChangeTargetFailed, code: "device_changed"}, ""
 	}
 	bound := planDevice(resolved.Device, resolved.Profile)
 	if target := plan.Target(); target.ID != bound.ID || target.Mgmt != bound.Mgmt || target.Platform != bound.Platform {
-		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}
+		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, ""
 	}
 	holder := "fabric.change-target:" + strconv.FormatInt(tg.ID, 10)
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+5*time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
-			return outcome{status: ChangeTargetFailed, code: "device_quarantined"}
+			return outcome{status: ChangeTargetFailed, code: "device_quarantined"}, ""
 		}
-		return outcome{status: ChangeTargetFailed, code: "device_busy"}
+		return outcome{status: ChangeTargetFailed, code: "device_busy"}, ""
 	}
 	dctx, cancel := context.WithTimeout(ctx, r.svc.cfg.DeviceTimeout)
 	o := r.write(dctx, tg, resolved, plan)
 	cancel()
-	result := access.OutcomeKnown
-	if o.status == ChangeTargetUncertain {
-		result = access.OutcomeUncertain
-	}
-	if err := r.leases.Release(ctx, tg.DeviceID, holder, result, o.code); err != nil {
-		r.log.ErrorContext(ctx, "fabric change lease release failed", slog.Int64("target_id", tg.ID), slog.Any("error", err))
-		if o.status == ChangeTargetSucceeded {
-			// The sweep took the lease, so the device is quarantined already.
-			return outcome{status: ChangeTargetUncertain, code: "lease_lost"}
-		}
-	}
-	return o
+	return o, holder
 }
 
 // write opens the session and runs the steps of one target. A session
@@ -267,15 +263,41 @@ func (r *Runner) receipts(ctx context.Context, targetID int64, res access.Result
 	return written, nil
 }
 
-// finishTarget records a target's outcome and settles its change.
-func (r *Runner) finishTarget(ctx context.Context, id int64, o outcome) {
+// finishTarget commits the terminal row and the lease together. A lost
+// acknowledgement stops the change even if the transaction actually committed.
+func (r *Runner) finishTarget(ctx context.Context, tg ChangeTarget, o outcome, holder string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	err := r.svc.db.WithContext(ctx).Model(&ChangeTarget{}).Where("id = ? AND status = ?", id, ChangeTargetRunning).
-		Updates(map[string]any{"status": o.status, "error_code": o.code, "verified": o.verified, "finished_at": r.svc.now()}).Error
-	if err != nil {
-		r.log.ErrorContext(ctx, "fabric change target not recorded", slog.Int64("target_id", id), slog.Any("error", err))
+	if holder == "" {
+		return recordTarget(r.svc.db.WithContext(ctx), tg.ID, o, r.svc.now())
 	}
+	result := access.OutcomeKnown
+	if o.status == ChangeTargetUncertain {
+		result = access.OutcomeUncertain
+	}
+	err := r.leases.ReleaseWithResult(ctx, tg.DeviceID, holder, result, o.code, func(tx *gorm.DB) error {
+		return recordTarget(tx, tg.ID, o, r.svc.now())
+	})
+	if err == nil {
+		return nil
+	}
+	// The first transaction may have committed despite the error. Both
+	// fallback operations are conditional on ownership of this occurrence.
+	fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stop()
+	if o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain {
+		o = outcome{status: ChangeTargetUncertain, code: "outcome_not_recorded"}
+		result = access.OutcomeUncertain
+	}
+	releaseErr := r.leases.Release(fallback, tg.DeviceID, holder, result, o.code)
+	recordErr := recordTarget(r.svc.db.WithContext(fallback), tg.ID, o, r.svc.now())
+	return fmt.Errorf("fabric: settle target %d: %w", tg.ID, errors.Join(err, releaseErr, recordErr))
+}
+
+func recordTarget(db *gorm.DB, id int64, o outcome, now time.Time) error {
+	res := db.Model(&ChangeTarget{}).Where("id = ? AND status = ?", id, ChangeTargetRunning).
+		Updates(map[string]any{"status": o.status, "error_code": o.code, "verified": o.verified, "finished_at": now})
+	return database.Affected(res, ErrChangeConflict)
 }
 
 // closeChange cancels the targets that were not reached and settles.
@@ -293,7 +315,7 @@ func (r *Runner) closeChange(ctx context.Context, id int64, code string) error {
 }
 
 // recoverChanges settles targets whose worker vanished (uncertain once
-// the write intent was recorded; the lease sweep quarantines the device),
+// the write intent was recorded; quarantine any lease still owned by the target),
 // closes their changes and re-enqueues queued changes whose task was lost.
 func (r *Runner) recoverChanges(ctx context.Context) error {
 	now := r.svc.now()
@@ -307,8 +329,22 @@ func (r *Runner) recoverChanges(ctx context.Context) error {
 		o := outcome{status: ChangeTargetFailed, code: "worker_lost"}
 		if tg.Attempted {
 			o.status = ChangeTargetUncertain
+			holder := "fabric.change-target:" + strconv.FormatInt(tg.ID, 10)
+			if err := r.leases.Release(ctx, tg.DeviceID, holder, access.OutcomeUncertain, o.code); err != nil && !errors.Is(err, access.ErrLeaseLost) {
+				return fmt.Errorf("fabric: quarantine lost target %d: %w", tg.ID, err)
+			}
 		}
-		r.finishTarget(ctx, tg.ID, o)
+		db := r.svc.db.WithContext(ctx).Where("attempted = ? AND started_at < ?", tg.Attempted, deadline)
+		err := recordTarget(db, tg.ID, o, now)
+		if errors.Is(err, ErrChangeConflict) {
+			continue // the worker or another recovery transaction advanced the target
+		}
+		if err != nil {
+			return fmt.Errorf("fabric: recover target %d: %w", tg.ID, err)
+		}
+		if err := r.closeChange(ctx, tg.ChangeID, o.code); err != nil {
+			return err
+		}
 	}
 	var active []Change
 	if err := r.svc.db.WithContext(ctx).Where("status IN ?", []ChangeStatus{ChangeQueued, ChangeRunning}).

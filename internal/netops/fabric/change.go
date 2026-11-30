@@ -120,6 +120,19 @@ func (s *Service) Changes(ctx context.Context, fabricID int64, q page.Query) (pa
 	return res, nil
 }
 
+// ChangeForTarget locates a device's recorded change from its lease holder.
+func (s *Service) ChangeForTarget(ctx context.Context, deviceID, targetID int64) (int64, error) {
+	var target ChangeTarget
+	err := s.db.WithContext(ctx).Select("change_id").Take(&target, "id = ? AND device_id = ?", targetID, deviceID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, ErrChangeNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("fabric: device change target %d: %w", targetID, err)
+	}
+	return target.ChangeID, nil
+}
+
 // Change returns a change with its targets and receipts.
 func (s *Service) Change(ctx context.Context, id int64) (ChangeDetail, error) {
 	ch, err := s.loadChange(s.db.WithContext(ctx), id)

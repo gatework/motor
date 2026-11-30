@@ -113,10 +113,11 @@ type Filter struct {
 type Summary struct {
 	Fabric
 
-	MemberCount    int            `json:"memberCount"`
-	Roles          map[string]int `json:"roles"`
-	LastCollection *Collection    `json:"lastCollection"`
-	Assessment     *Assessment    `json:"assessment"`
+	MemberCount    int                `json:"memberCount"`
+	Roles          map[string]int     `json:"roles"`
+	LastCollection *Collection        `json:"lastCollection"`
+	Assessment     *Assessment        `json:"assessment"`
+	ChangeKinds    []ChangeCapability `json:"changeKinds"`
 }
 
 // List returns one page of fabrics ordered by code.
@@ -146,7 +147,10 @@ func (s *Service) Get(ctx context.Context, id int64) (Summary, error) {
 		return Summary{}, err
 	}
 	out := Summary{Fabric: f, Roles: map[string]int{}}
-	return out, s.summarize(ctx, &out)
+	if err := s.summarize(ctx, &out); err != nil {
+		return Summary{}, err
+	}
+	return out, nil
 }
 
 // Create adds a fabric.
@@ -222,6 +226,7 @@ func (s *Service) summarize(ctx context.Context, sum *Summary) error {
 	if err != nil {
 		return err
 	}
+	sum.ChangeKinds = changeCapabilities()
 	sum.MemberCount = len(members)
 	for _, d := range members {
 		sum.Roles[roleName(d)]++

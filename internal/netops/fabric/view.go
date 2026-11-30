@@ -48,7 +48,7 @@ type SegmentCell struct {
 // Segment is one L2 VNI across the fabric's leaves and borders.
 type Segment struct {
 	VNI        int           `json:"vni"`
-	Consistent bool          `json:"consistent"`
+	Consistent *bool         `json:"consistent"` // nil when coverage cannot prove agreement
 	Cells      []SegmentCell `json:"cells"`
 }
 
@@ -141,7 +141,6 @@ func (s *Service) Segments(ctx context.Context, fabricID int64) (Segments, error
 	}
 	out := Segments{Devices: []SegmentDevice{}, Segments: []Segment{}}
 	byVNI := map[int][]SegmentCell{}
-	leaves := map[int64]bool{}
 	now := s.now()
 	for _, d := range m.devices {
 		if r := roleOf(d); r != sdk.RoleLeaf && r != sdk.RoleBorder {
@@ -152,16 +151,13 @@ func (s *Service) Segments(ctx context.Context, fabricID int64) (Segments, error
 		if err != nil {
 			continue
 		}
-		if roleOf(d) == sdk.RoleLeaf {
-			leaves[d.ID] = true
-		}
 		for _, svc := range cfg.Segments() {
 			byVNI[int(svc.VNI)] = append(byVNI[int(svc.VNI)], segmentCell(d, svc))
 		}
 	}
 	for _, vni := range slices.Sorted(maps.Keys(byVNI)) {
 		cells := byVNI[vni]
-		out.Segments = append(out.Segments, Segment{VNI: vni, Cells: cells, Consistent: consistent(cells, leaves)})
+		out.Segments = append(out.Segments, Segment{VNI: vni, Cells: cells, Consistent: consistent(cells, out.Devices)})
 	}
 	return out, nil
 }
@@ -240,24 +236,38 @@ func segmentCell(d device.Device, svc fabricdevice.Segment) SegmentCell {
 	return c
 }
 
-// consistent reports whether every leaf with complete evidence carries
-// the VNI with the same VRF, gateway and ACLs and nothing missing. Borders
-// are shown but not compared.
-func consistent(cells []SegmentCell, leaves map[int64]bool) bool {
-	var leafCells []SegmentCell
+// consistent requires complete configuration evidence for every leaf. A
+// proven gap or difference takes precedence over another leaf's unknown
+// state. Border segments are displayed but do not establish leaf agreement.
+func consistent(cells []SegmentCell, devices []SegmentDevice) *bool {
+	byDevice := make(map[int64]SegmentCell, len(cells))
 	for _, c := range cells {
-		if leaves[c.DeviceID] {
-			leafCells = append(leafCells, c)
+		byDevice[c.DeviceID] = c
+	}
+	var first *SegmentCell
+	unknown := false
+	for _, d := range devices {
+		if d.Role != sdk.RoleLeaf.String() {
+			continue
+		}
+		if !d.Complete {
+			unknown = true
+			continue
+		}
+		c, exists := byDevice[d.DeviceID]
+		if !exists || len(c.Missing) > 0 {
+			return new(false)
+		}
+		if first == nil {
+			first = &c
+			continue
+		}
+		if c.VRF != first.VRF || c.Anycast != first.Anycast || !slices.Equal(c.Addresses, first.Addresses) || !maps.Equal(c.ACLs, first.ACLs) {
+			return new(false)
 		}
 	}
-	if len(leafCells) == 0 || len(leafCells) != len(leaves) {
-		return false
+	if unknown || first == nil {
+		return nil
 	}
-	first := leafCells[0]
-	for _, c := range leafCells {
-		if len(c.Missing) > 0 || c.VRF != first.VRF || !slices.Equal(c.Addresses, first.Addresses) || !maps.Equal(c.ACLs, first.ACLs) {
-			return false
-		}
-	}
-	return true
+	return new(true)
 }

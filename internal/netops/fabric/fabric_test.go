@@ -233,11 +233,11 @@ func TestCollection_StoresEvidenceAndAssesses(t *testing.T) {
 		t.Fatalf("device after collection: Acquire() = %v, want the read lease released", err)
 	}
 	nodes, err := f.svc.Nodes(ctx, f.fabric.ID)
-	if err != nil || len(nodes) != 3 || nodes[0].Coverage["configuration"] != "complete" {
+	if err != nil || len(nodes) != 3 || nodes[0].Role != "leaf" || nodes[0].Coverage["configuration"] != "complete" {
 		t.Fatalf("Nodes() = %+v, %v", nodes, err)
 	}
 	seg, err := f.svc.Segments(ctx, f.fabric.ID)
-	if err != nil || len(seg.Segments) != 1 || seg.Segments[0].VNI != 10010 || seg.Segments[0].Consistent {
+	if err != nil || len(seg.Segments) != 1 || seg.Segments[0].VNI != 10010 || seg.Segments[0].Consistent == nil || *seg.Segments[0].Consistent {
 		t.Fatalf("Segments() = %+v, %v; want VNI 10010 inconsistent (LEF02 lacks the gateway)", seg, err)
 	}
 	f.collect(t, "6c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a02")
@@ -247,6 +247,19 @@ func TestCollection_StoresEvidenceAndAssesses(t *testing.T) {
 	}
 	if history.List[0].ObservedCount != 3 || history.List[0].MemberCount != 3 {
 		t.Fatalf("assessment = %+v", history.List[0])
+	}
+	findings, err := f.svc.Findings(ctx, f.fabric.ID, fabric.FindingFilter{AssessmentID: history.List[0].ID})
+	if err != nil || len(findings.List) == 0 {
+		t.Fatalf("findings = %+v, %v", findings, err)
+	}
+	picked := fabric.FindingFilter{FindingID: findings.List[0].ID}
+	result, err := f.svc.Findings(ctx, f.fabric.ID, picked)
+	if err != nil || result.Count != 1 || result.List[0].ID != picked.FindingID {
+		t.Fatalf("finding by ID = %+v, %v", result, err)
+	}
+	result, err = f.svc.Findings(ctx, f.fabric.ID+1, picked)
+	if err != nil || result.Count != 0 {
+		t.Fatalf("foreign fabric lookup = %+v, %v", result, err)
 	}
 	if _, err := f.svc.RequestCollection(ctx, 1, f.fabric.ID, fabric.CollectionInput{
 		RequestKey: "6c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01", Mode: fabric.ModeAll,
@@ -258,6 +271,14 @@ func TestCollection_StoresEvidenceAndAssesses(t *testing.T) {
 func TestChange_Candidates(t *testing.T) {
 	t.Parallel()
 	f := setup(t, false)
+	summary, err := f.svc.Get(t.Context(), f.fabric.ID)
+	if err != nil || summary.Roles["leaf"] != 3 || len(summary.ChangeKinds) != 3 {
+		t.Fatalf("Get(fabric) = %+v, %v", summary, err)
+	}
+	acl := summary.ChangeKinds[2]
+	if acl.Kind != "svi_acl" || acl.Available || acl.Reason != "acl_verification_unsupported" {
+		t.Fatalf("ACL change capability = %+v", acl)
+	}
 	f.collect(t, "7c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
 	got, err := f.svc.ChangeCandidates(t.Context(), f.fabric.ID, f.gatewaySpec())
 	if err != nil {
@@ -477,6 +498,13 @@ func TestChange_RequiresEnabledAndStopsAfterFailure(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	target := ch.Targets[0]
+	if id, err := f.svc.ChangeForTarget(ctx, target.DeviceID, target.ID); err != nil || id != ch.ID {
+		t.Fatalf("source change = %d, %v", id, err)
+	}
+	if _, err := f.svc.ChangeForTarget(ctx, ch.Targets[1].DeviceID, target.ID); !errors.Is(err, fabric.ErrChangeNotFound) {
+		t.Fatalf("mismatched target device = %v", err)
 	}
 	if err := f.svc.ExecuteChange(ctx, 1, ch.ID, ch.Version); !errors.Is(err, fabric.ErrChangesDisabled) {
 		t.Fatalf("ExecuteChange(disabled) = %v, want ErrChangesDisabled", err)

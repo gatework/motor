@@ -454,7 +454,7 @@ func roleOf(d device.Device) sdk.Role {
 // other.
 func roleName(d device.Device) string {
 	if r := roleOf(d); r != sdk.RoleUnset {
-		return string(r)
+		return r.String()
 	}
 	return "other"
 }
