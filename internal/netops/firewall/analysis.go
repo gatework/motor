@@ -59,7 +59,7 @@ func (s *Service) Analyses(ctx context.Context, actor, requestID int64, q page.Q
 	if _, err := s.request(ctx, s.db, actor, requestID); err != nil {
 		return page.Result[Analysis]{}, err
 	}
-	res, err := database.Paginate[Analysis](s.db.WithContext(ctx).Model(&Analysis{}).Omit("result", "design_inputs").
+	res, err := database.Paginate[Analysis](s.db.WithContext(ctx).Model(&Analysis{}).Omit("result").
 		Where("request_id = ?", requestID).Order("id DESC"), q)
 	if err != nil {
 		return page.Result[Analysis]{}, fmt.Errorf("firewall: list analyses: %w", err)
@@ -90,7 +90,7 @@ func (s *Service) CancelAnalysis(ctx context.Context, actor, id int64) error {
 
 func (s *Service) analysis(ctx context.Context, actor, id int64) (Analysis, error) {
 	var a Analysis
-	if err := s.db.WithContext(ctx).Omit("design_inputs").Take(&a, "id = ? AND created_by = ?", id, actor).Error; err != nil {
+	if err := s.db.WithContext(ctx).Take(&a, "id = ? AND created_by = ?", id, actor).Error; err != nil {
 		return Analysis{}, notFound(err, ErrAnalysisNotFound, "load analysis")
 	}
 	return a, nil
@@ -113,16 +113,7 @@ func (s *Service) stale(ctx context.Context, domainID int64, raw json.RawMessage
 }
 
 func (r *Runner) analyzeTask(ctx context.Context, t *asynq.Task) error {
-	id, err := decode(t)
-	if err != nil {
-		return err
-	}
-	ok, err := r.claimJob(ctx, &Analysis{}, id)
-	if err != nil || !ok {
-		return err
-	}
-	set, runErr := r.analyze(ctx, id)
-	return r.finishJob(ctx, &Analysis{}, id, runErr, set)
+	return r.executeJob(ctx, t, &Analysis{}, r.analyze)
 }
 
 // analyze evaluates the request's rows against the domain's current
@@ -149,12 +140,12 @@ func (r *Runner) analyze(ctx context.Context, id int64) (map[string]any, error) 
 	if err != nil {
 		return nil, err
 	}
-	results, design, err := evaluateRows(ctx, rows, inv)
+	results, _, err := evaluateRows(ctx, rows, inv, false)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"basis": mustJSON(inv.snapshotBasis()), "summary": mustJSON(summarize(results)),
-		"result": mustJSON(AnalysisResult{Rows: results}), "design_inputs": mustJSON(nonNilSlice(design)),
+		"result": mustJSON(AnalysisResult{Rows: results}),
 	}, nil
 }

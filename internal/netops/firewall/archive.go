@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	fm "github.com/gatework/firemon"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/store"
 )
 
@@ -33,13 +34,12 @@ func openArchive(root string, maxBytes int) (*snapshotArchive, error) {
 	}
 	return &snapshotArchive{files, maxBytes}, nil
 }
-func digest(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 func (a *snapshotArchive) Archive(ctx context.Context, p publication) (string, error) {
 	b, err := json.Marshal(archivedSource{Model: fm.ModelVersion, Vendor: p.inst.Vendor, Complete: p.complete, Text: p.text, Context: p.inst.Context})
 	if err != nil {
 		return "", fmt.Errorf("firewall: encode source: %w", err)
 	}
-	rev := digest(b)
+	rev := string(evidence.DigestOf(b))
 	if _, err = a.files.Write(ctx, rev+".json", b); err != nil {
 		return "", fmt.Errorf("firewall: write source: %w", err)
 	}
@@ -56,7 +56,7 @@ func (a *snapshotArchive) Load(ctx context.Context, revision string) (*fm.Firewa
 	if err != nil {
 		return nil, fmt.Errorf("firewall: read snapshot: %w", err)
 	}
-	if digest(b) != revision {
+	if string(evidence.DigestOf(b)) != revision {
 		return nil, errors.New("firewall: snapshot digest mismatch")
 	}
 	var raw archivedSource

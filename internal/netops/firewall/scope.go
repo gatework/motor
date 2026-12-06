@@ -70,13 +70,6 @@ func uniqueSorted(in []string) []string {
 	return slices.Compact(out)
 }
 
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
-
 func storedBindings(inst Instance) map[string][]string {
 	out := map[string][]string{}
 	if len(inst.ZoneBindings) > 0 {

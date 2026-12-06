@@ -107,24 +107,21 @@ type Summary struct {
 // designInput is one in-scope policy view whose traffic is not yet fully
 // permitted, kept so a draft can be designed for it.
 type designInput struct {
-	RowKey      string `json:"rowKey"`
-	InstanceID  int64  `json:"instanceId"`
-	SnapshotID  int64  `json:"snapshotId"`
-	FromZone    string `json:"fromZone"`
-	ToZone      string `json:"toZone"`
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
-	Service     string `json:"service"`
+	RowKey     string
+	InstanceID int64
+	FromZone   string
+	ToZone     string
+	Space      traffic.Space
 }
 
-func evaluateRows(ctx context.Context, rows []Row, i *inventory) ([]RowResult, []designInput, error) {
+func evaluateRows(ctx context.Context, rows []Row, i *inventory, collectGaps bool) ([]RowResult, []designInput, error) {
 	out := make([]RowResult, 0, len(rows))
 	var gaps []designInput
 	for _, r := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		rr, inputs, err := i.evaluate(r)
+		rr, inputs, err := i.evaluate(r, collectGaps)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -149,7 +146,7 @@ func verdict(v query.Verdict) string {
 		return VerdictUnknown
 	}
 }
-func (i *inventory) evaluate(row Row) (RowResult, []designInput, error) {
+func (i *inventory) evaluate(row Row, collectGaps bool) (RowResult, []designInput, error) {
 	n, req := parseRequest(row)
 	result := RowResult{NormalizedRow: n, Outcomes: []Outcome{}, Issues: []Issue{}}
 	if n.Status != "ok" {
@@ -203,7 +200,7 @@ func (i *inventory) evaluate(row Row) (RowResult, []designInput, error) {
 				result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "design", Code: "native_policy_mapping_required"})
 				continue
 			}
-			gaps = i.appendPathGaps(gaps, &result, row.Key, id, p)
+			gaps = i.appendPathGaps(gaps, &result, row.Key, id, p, collectGaps)
 		}
 	}
 	result.Verdict = rowVerdict(result.Issues, allow, deny, unknown)
@@ -270,7 +267,8 @@ func (i *inventory) pathOutcome(id int64, p query.Path) (Outcome, bool) {
 	return oc, translated
 }
 
-func (i *inventory) appendPathGaps(gaps []designInput, result *RowResult, key string, id int64, p query.Path) []designInput {
+// appendPathGaps checks scope for every evaluation and collects design input on request.
+func (i *inventory) appendPathGaps(gaps []designInput, result *RowResult, key string, id int64, p query.Path, collect bool) []designInput {
 	sc := i.scopes[id]
 	for _, kind := range []query.Outcome{query.OutcomeDeny, query.OutcomeDefault} {
 		for _, space := range p.Region(kind).Spaces() {
@@ -278,7 +276,9 @@ func (i *inventory) appendPathGaps(gaps []designInput, result *RowResult, key st
 				result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "locate", Code: "partial_scope"})
 				continue
 			}
-			gaps = append(gaps, designInput{key, id, i.basis[id], p.From, p.To, space.Src.String(), space.Dst.String(), space.Service.String()})
+			if collect {
+				gaps = append(gaps, designInput{RowKey: key, InstanceID: id, FromZone: p.From, ToZone: p.To, Space: space})
+			}
 		}
 	}
 	return gaps

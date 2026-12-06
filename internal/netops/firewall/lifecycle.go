@@ -182,16 +182,7 @@ func (s *Service) CancelLifecycleJob(ctx context.Context, actor, id int64) error
 }
 
 func (r *Runner) lifecycleTask(ctx context.Context, t *asynq.Task) error {
-	id, err := decode(t)
-	if err != nil {
-		return err
-	}
-	ok, err := r.claimJob(ctx, &LifecycleJob{}, id)
-	if err != nil || !ok {
-		return err
-	}
-	result, runErr := r.runLifecycle(ctx, id)
-	return r.finishJob(ctx, &LifecycleJob{}, id, runErr, result)
+	return r.executeJob(ctx, t, &LifecycleJob{}, r.runLifecycle)
 }
 
 func (r *Runner) runLifecycle(ctx context.Context, id int64) (map[string]any, error) {

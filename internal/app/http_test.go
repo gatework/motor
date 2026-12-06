@@ -283,3 +283,40 @@ func TestHTTP_NetopsActivity(t *testing.T) {
 		t.Fatalf("masked comparison failed: %d", status)
 	}
 }
+
+func TestHTTP_FirewallClusterUpdate(t *testing.T) {
+	h, db := newApp(t)
+	admin := &client{t: t, h: h}
+	admin.login("admin", "123456")
+
+	var cluster struct {
+		ID, DomainID, Version int64
+	}
+	err := db.Raw(`INSERT INTO firewall_clusters (name, domain_id, vendor)
+		SELECT 'edge', id, 'paloalto' FROM firewall_domains WHERE is_default
+		RETURNING id, domain_id, version`).Scan(&cluster).Error
+	if err != nil || cluster.ID == 0 {
+		t.Fatalf("create cluster fixture: %+v, %v", cluster, err)
+	}
+	base := "/api/v1/netops/firewalls/clusters/"
+	if status, env := admin.do(http.MethodPut, base+"invalid", map[string]any{}); status != http.StatusBadRequest || !strings.Contains(env.Msg, "路径参数 id") {
+		t.Fatalf("invalid cluster ID: %d %s", status, env.Msg)
+	}
+
+	path := fmt.Sprintf("%s%d", base, cluster.ID)
+	input := map[string]any{"name": "edge-renamed", "domainId": cluster.DomainID, "version": cluster.Version}
+	status, env := admin.do(http.MethodPut, path, input)
+	var updated struct {
+		Name    string
+		Version int64
+	}
+	if err := json.Unmarshal(env.Data, &updated); err != nil || status != http.StatusOK || updated.Name != "edge-renamed" || updated.Version != cluster.Version+1 {
+		t.Fatalf("edit cluster: %d %s (%v)", status, env.Data, err)
+	}
+	if bytes.Contains(env.Data, []byte(`"failover"`)) {
+		t.Fatal("obsolete failover field still returned")
+	}
+	if status, env := admin.do(http.MethodPut, path, input); status != http.StatusConflict || env.Reason != "firewall.version_conflict" {
+		t.Fatalf("stale cluster update: %d %s", status, env.Reason)
+	}
+}

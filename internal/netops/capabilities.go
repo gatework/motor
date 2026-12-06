@@ -11,7 +11,6 @@ import (
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/fabric"
 	"github.com/gatework/motor/internal/platform/auth"
-	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/httpx"
 )
 
@@ -30,19 +29,17 @@ type deviceCapabilities struct {
 	Actions       []capability      `json:"actions"`
 }
 
-func (n *Module) capabilities(guard *authz.Guard) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		id, err := httpx.ParamID(c, "id")
-		if err != nil {
-			httpx.Fail(c, err)
-			return
-		}
-		caps, err := n.deviceCapabilities(c.Request.Context(), guard, auth.Actor(c), id)
-		httpx.Respond(c, caps, err)
+func (n *Module) capabilities(c *gin.Context) {
+	id, err := httpx.ParamID(c, "id")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
 	}
+	caps, err := n.deviceCapabilities(c.Request.Context(), auth.Actor(c), id)
+	httpx.Respond(c, caps, err)
 }
 
-func (n *Module) deviceCapabilities(ctx context.Context, guard *authz.Guard, actor, id int64) (deviceCapabilities, error) {
+func (n *Module) deviceCapabilities(ctx context.Context, actor, id int64) (deviceCapabilities, error) {
 	conn, err := n.connections.Effective(ctx, id)
 	if err != nil {
 		return deviceCapabilities{}, err
@@ -52,7 +49,7 @@ func (n *Module) deviceCapabilities(ctx context.Context, guard *authz.Guard, act
 		return deviceCapabilities{}, fmt.Errorf("netops: device lease: %w", err)
 	}
 	reason := conn.WriteReason
-	if !n.deployEnabled {
+	if !n.deployments.Enabled() {
 		reason = "deploy_disabled"
 	} else if lease.State == access.LeaseQuarantined {
 		reason = "device_quarantined"
@@ -65,7 +62,7 @@ func (n *Module) deviceCapabilities(ctx context.Context, guard *authz.Guard, act
 		{"configureConnection", device.PermConnection, ""},
 		{"prepareDeployment", deploy.PermCreate, reason},
 	} {
-		allowed, err := guard.Allowed(ctx, actor, item.permission)
+		allowed, err := n.guard.Allowed(ctx, actor, item.permission)
 		if err != nil {
 			return deviceCapabilities{}, err
 		}
@@ -74,7 +71,7 @@ func (n *Module) deviceCapabilities(ctx context.Context, guard *authz.Guard, act
 		}
 	}
 	out := deviceCapabilities{DeviceID: id, Profile: conn.Profile, ProfileSource: conn.ProfileSource, Connection: conn, Actions: actions}
-	allowed, err := guard.Allowed(ctx, actor, fabric.PermQuery)
+	allowed, err := n.guard.Allowed(ctx, actor, fabric.PermQuery)
 	if err != nil {
 		return deviceCapabilities{}, err
 	}

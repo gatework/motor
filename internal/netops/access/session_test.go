@@ -1,12 +1,15 @@
 package access
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/net-connector/connectortest"
 	"github.com/gatework/net-connector/vendors"
+	"github.com/gatework/netops/failure"
 )
 
 func TestScriptLostReplyRetainsTransportWrite(t *testing.T) {
@@ -28,5 +31,46 @@ func TestScriptLostReplyRetainsTransportWrite(t *testing.T) {
 	res, err := s.ExecuteScript(t.Context(), script)
 	if err == nil || res.Accepted != 1 || len(res.Attempts) != 2 || !res.Attempts[0].Complete || res.Attempts[1].Complete || res.Attempts[1].Written != len("vlan 10\n") {
 		t.Fatalf("accepted=%d attempts=%+v err=%v", res.Accepted, res.Attempts, err)
+	}
+}
+
+func TestResult_MayHaveWritten(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		attempt Attempt
+		want    bool
+	}{
+		{"no bytes", Attempt{}, false},
+		{"bytes written", Attempt{Written: 1}, true},
+		{"unconfirmed write", Attempt{WriteUnconfirmed: true}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			result := Result{Attempts: []Attempt{{}, tt.attempt}}
+			if got := result.MayHaveWritten(); got != tt.want {
+				t.Fatalf("MayHaveWritten() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriteFailureCode(t *testing.T) {
+	t.Parallel()
+	rejected := failure.New(failure.CodeRejected, "script command")
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{errors.Join(context.Canceled, rejected), "rejected"},
+		{errors.Join(context.DeadlineExceeded, context.Canceled), "cancelled"},
+		{context.DeadlineExceeded, "timeout"},
+		{errors.New("unknown script failure"), "execution_failed"},
+	}
+	for _, tt := range tests {
+		if got := WriteFailureCode(tt.err); got != tt.want {
+			t.Errorf("WriteFailureCode(%v) = %q, want %q", tt.err, got, tt.want)
+		}
 	}
 }

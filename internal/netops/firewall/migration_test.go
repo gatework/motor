@@ -47,6 +47,9 @@ func TestUpgradePreservesFirewallIdentity(t *testing.T) {
 	if _, err = m.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if db.Migrator().HasColumn(&firewall.Cluster{}, "failover") || db.Migrator().HasColumn(&firewall.Analysis{}, "design_inputs") {
+		t.Fatal("unused firewall columns remain after upgrade")
+	}
 	var rows []firewall.Instance
 	if err = db.Order("id").Find(&rows).Error; err != nil {
 		t.Fatal(err)

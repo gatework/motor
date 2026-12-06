@@ -31,8 +31,7 @@ type OnboardCluster struct {
 	// ActiveApplianceID confirms the policy representative. Zero leaves HA pending.
 	ActiveApplianceID int64 `json:"activeApplianceId" binding:"min=0"`
 	// Vendor overrides the vendor inferred from inventory.
-	Vendor   string   `json:"vendor" binding:"omitempty,oneof=hillstone paloalto"`
-	Failover Failover `json:"failover" binding:"omitempty,oneof=manual"`
+	Vendor string `json:"vendor" binding:"omitempty,oneof=hillstone paloalto"`
 }
 
 // OnboardResult is what onboarding created.
@@ -59,7 +58,7 @@ func (s *Service) Onboard(ctx context.Context, actor int64, in OnboardInput) (On
 				}
 				used[id] = true
 			}
-			c, ids, err := s.onboardCluster(ctx, tx, actor, domainID, oc)
+			c, ids, err := s.onboardCluster(tx, actor, domainID, oc)
 			if err != nil {
 				return err
 			}
@@ -74,7 +73,7 @@ func (s *Service) Onboard(ctx context.Context, actor int64, in OnboardInput) (On
 	return out, nil
 }
 
-func (s *Service) onboardCluster(ctx context.Context, tx *gorm.DB, actor, domainID int64, in OnboardCluster) (Cluster, []int64, error) {
+func (s *Service) onboardCluster(tx *gorm.DB, actor, domainID int64, in OnboardCluster) (Cluster, []int64, error) {
 	var members []Appliance
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", in.ApplianceIDs).Order("id").Find(&members).Error; err != nil {
 		return Cluster{}, nil, fmt.Errorf("firewall: onboard appliances: %w", err)
@@ -113,7 +112,7 @@ func (s *Service) onboardCluster(ctx context.Context, tx *gorm.DB, actor, domain
 	}
 	now := s.now()
 	c := Cluster{
-		DomainID: domainID, Name: name, Vendor: vendor, Failover: FailoverManual,
+		DomainID: domainID, Name: name, Vendor: vendor,
 		ActiveApplianceID: active, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 	}
 	if active != 0 {
@@ -137,7 +136,7 @@ func (s *Service) onboardCluster(ctx context.Context, tx *gorm.DB, actor, domain
 		deviceID := a.DeviceID
 		inst := Instance{
 			DeviceID: &deviceID, ClusterID: &c.ID, DomainID: domainID, Name: a.Name, Vendor: vendor,
-			ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
+			Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 		}
 		if err := insertMember(tx, &inst, 0); err != nil {
 			return Cluster{}, nil, err
@@ -273,7 +272,7 @@ func (s *Service) ensureManaged(ctx context.Context, tx *gorm.DB, actor int64, d
 	}
 	now := s.now()
 	c := Cluster{
-		DomainID: domainID, Name: a.Name, Vendor: vendor, Failover: FailoverManual, ActiveApplianceID: a.ID, ConfirmedBy: &actor, ConfirmedAt: &now,
+		DomainID: domainID, Name: a.Name, Vendor: vendor, ActiveApplianceID: a.ID, ConfirmedBy: &actor, ConfirmedAt: &now,
 		Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 	}
 	if err := tx.WithContext(ctx).Create(&c).Error; err != nil {

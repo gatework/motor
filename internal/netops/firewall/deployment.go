@@ -41,13 +41,11 @@ func (r *Runner) ReviewedChange(ctx context.Context, actor, draftID, version, in
 	if err := json.Unmarshal(view.Result, &saved); err != nil || !saved.Verified {
 		return ReviewedChange{}, errUnverified
 	}
-	changes, err := r.design(ctx, draftID)
+	fresh, _, err := r.design(ctx, draftID)
 	if err != nil {
 		return ReviewedChange{}, err
 	}
-	var fresh DraftResult
-	raw, ok := changes["result"].(json.RawMessage)
-	if !ok || json.Unmarshal(raw, &fresh) != nil || !fresh.Verified {
+	if !fresh.Verified {
 		return ReviewedChange{}, errUnverified
 	}
 	old := selectedPlan(saved, instanceID)

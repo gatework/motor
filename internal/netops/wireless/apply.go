@@ -362,10 +362,9 @@ func (o *observed) clients(controllerID int64) []Client {
 }
 
 func toClient(controllerID int64, c *sdk.Client, at time.Time) Client {
-	fallbackIP, _ := netip.ParseAddr(extraField(c.Extra, "ip address"))
 	ip := c.IPv4
 	if !ip.IsValid() {
-		ip = fallbackIP
+		ip, _ = netip.ParseAddr(extraField(c.Extra, "ip address"))
 	}
 	vlan := positive(c.VLAN)
 	if v := extraInteger(c.Extra, "service vlan id"); v != nil && *v > 0 && *v <= 4094 {

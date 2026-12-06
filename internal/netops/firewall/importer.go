@@ -97,20 +97,14 @@ func (s *Service) clearSource(ctx context.Context, id int64) error {
 }
 
 func (r *Runner) importTask(ctx context.Context, t *asynq.Task) error {
-	id, err := decode(t)
-	if err != nil {
-		return err
-	}
-	ok, err := r.claimJob(ctx, &Import{}, id)
-	if err != nil || !ok {
-		return err
-	}
-	snapshotID, runErr := r.runImport(ctx, id)
-	set := map[string]any{"source": ""}
-	if runErr == nil {
-		set["snapshot_id"] = snapshotID
-	}
-	return r.finishJob(ctx, &Import{}, id, runErr, set)
+	return r.executeJob(ctx, t, &Import{}, func(ctx context.Context, id int64) (map[string]any, error) {
+		snapshotID, err := r.runImport(ctx, id)
+		set := map[string]any{"source": ""}
+		if err == nil {
+			set["snapshot_id"] = snapshotID
+		}
+		return set, err
+	})
 }
 
 func (r *Runner) runImport(ctx context.Context, id int64) (int64, error) {

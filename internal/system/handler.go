@@ -91,13 +91,9 @@ func (h *Handler) createDictionary(c *gin.Context) {
 }
 
 func (h *Handler) updateDictionary(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in DictionaryInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -124,13 +120,9 @@ func (h *Handler) listEntries(c *gin.Context) {
 }
 
 func (h *Handler) createEntry(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in EntryInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -139,13 +131,9 @@ func (h *Handler) createEntry(c *gin.Context) {
 }
 
 func (h *Handler) updateEntry(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in EntryInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

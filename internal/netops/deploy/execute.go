@@ -14,8 +14,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/gatework/netops/failure"
-
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/task"
 )
@@ -48,7 +46,7 @@ type Dialer func(ctx context.Context, t access.Target) (Session, error)
 
 // Runner executes deployment tasks in the worker.
 type Runner struct {
-	checks map[string]CheckOperation
+	checks map[ManagedKind]CheckOperation
 	svc    *Service
 	leases Leaser
 	dial   Dialer
@@ -56,12 +54,8 @@ type Runner struct {
 }
 
 // NewRunner returns the task runner. dial opens device sessions.
-func NewRunner(svc *Service, leases Leaser, dial Dialer, log *slog.Logger, checks ...map[string]CheckOperation) *Runner {
-	r := &Runner{svc: svc, leases: leases, dial: dial, log: log}
-	if len(checks) > 0 {
-		r.checks = checks[0]
-	}
-	return r
+func NewRunner(svc *Service, leases Leaser, dial Dialer, log *slog.Logger, checks map[ManagedKind]CheckOperation) *Runner {
+	return &Runner{svc: svc, leases: leases, dial: dial, log: log, checks: checks}
 }
 
 // Register mounts the task handlers.
@@ -73,11 +67,7 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 
 // Schedule returns the periodic recovery entry.
 func (r *Runner) Schedule() *asynq.PeriodicTaskConfig {
-	return &asynq.PeriodicTaskConfig{
-		Cronspec: "@every 1m",
-		Task:     asynq.NewTask(TypeRecover, nil),
-		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(50 * time.Second)},
-	}
+	return task.Maintenance(TypeRecover, "1m", 50*time.Second)
 }
 
 type startPayload struct {
@@ -203,7 +193,7 @@ func (r *Runner) claim(ctx context.Context, id int64) (Target, bool, error) {
 
 // push records a terminal outcome before the device is made available again.
 func (r *Runner) push(ctx context.Context, tg Target) error {
-	if !r.svc.cfg.Enabled {
+	if !r.svc.Enabled() {
 		return r.finish(ctx, tg, TargetFailed, "deploy_disabled", "")
 	}
 	resolved, err := r.svc.resolver.Resolve(ctx, tg.DeviceID, access.ModeWrite)
@@ -264,7 +254,7 @@ func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, s
 	output, receiptErr := r.receipts(ctx, tg.ID, res)
 	if receiptErr != nil {
 		r.log.ErrorContext(ctx, "deploy receipts not recorded", slog.Int64("target_id", tg.ID), slog.Any("error", receiptErr))
-		if anyWritten(res) || runErr == nil {
+		if runErr == nil || res.MayHaveWritten() {
 			return TargetUncertain, "receipts_not_recorded", output
 		}
 		return TargetFailed, "receipts_not_recorded", output
@@ -279,10 +269,10 @@ func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, s
 		return TargetSucceeded, "", output
 	case runErr == nil:
 		return TargetUncertain, "close_unconfirmed", output
-	case !anyWritten(res):
-		return TargetFailed, errorCode(runErr), output
+	case !res.MayHaveWritten():
+		return TargetFailed, access.WriteFailureCode(runErr), output
 	default:
-		return TargetUncertain, errorCode(runErr), output
+		return TargetUncertain, access.WriteFailureCode(runErr), output
 	}
 }
 
@@ -404,28 +394,6 @@ func finalStatus(c map[TargetStatus]int, total int) Status {
 		return StatusPartiallyFailed
 	}
 	return StatusFailed
-}
-
-func anyWritten(res access.Result) bool {
-	for _, a := range res.Attempts {
-		if a.Written > 0 || a.WriteUnconfirmed {
-			return true
-		}
-	}
-	return false
-}
-
-func errorCode(err error) string {
-	if ce, ok := errors.AsType[*failure.Error](err); ok && ce.Code != "" {
-		return string(ce.Code)
-	}
-	if errors.Is(err, context.Canceled) {
-		return "cancelled"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
-	}
-	return "execution_failed"
 }
 
 func targetTaskID(id int64) string { return "deploy-target-" + strconv.FormatInt(id, 10) }

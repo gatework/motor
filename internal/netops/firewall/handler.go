@@ -95,13 +95,9 @@ func byID[T any](c *gin.Context, fn func(ctx context.Context, id int64) (T, erro
 // withBody binds the :id parameter and a JSON body, then responds with
 // fn's result.
 func withBody[In, Out any](c *gin.Context, fn func(ctx context.Context, id int64, in In) (Out, error)) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in In
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -131,19 +127,11 @@ func listBy[Q, Out any](c *gin.Context, fn func(ctx context.Context, q Q) (Out, 
 	httpx.Respond(c, res, err)
 }
 
-type versionQuery struct {
-	Version int64 `form:"version" binding:"required,gt=0"`
-}
-
 // removeVersioned binds :id and ?version= and calls fn.
 func removeVersioned(c *gin.Context, fn func(ctx context.Context, id, version int64) error) {
-	id, err := httpx.ParamID(c, "id")
+	var q httpx.Version
+	id, err := httpx.BindIDQuery(c, "id", &q)
 	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	var q versionQuery
-	if err := httpx.BindQuery(c, &q); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -251,13 +239,9 @@ func (h *Handler) references(c *gin.Context) { byID(c, h.svc.References) }
 
 // byIDQuery binds :id and a query.
 func byIDQuery[Q, Out any](c *gin.Context, fn func(ctx context.Context, id int64, q Q) (Out, error)) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var q Q
-	if err := httpx.BindQuery(c, &q); err != nil {
+	id, err := httpx.BindIDQuery(c, "id", &q)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

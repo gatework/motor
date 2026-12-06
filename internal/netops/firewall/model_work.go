@@ -108,7 +108,6 @@ type Analysis struct {
 	Basis          json.RawMessage `json:"basis"`
 	Summary        json.RawMessage `json:"summary"`
 	Result         json.RawMessage `json:"result,omitempty"`
-	DesignInputs   json.RawMessage `json:"-"`
 	ErrorCode      string          `json:"errorCode"`
 	CreatedBy      int64           `json:"createdBy"`
 	CreatedAt      time.Time       `json:"createdAt"`

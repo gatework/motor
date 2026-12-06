@@ -15,7 +15,6 @@ import (
 	fm "github.com/gatework/firemon"
 	"github.com/gatework/firemon/design"
 	"github.com/gatework/firemon/query"
-	"github.com/gatework/firemon/traffic"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/platform/database"
@@ -230,66 +229,63 @@ func (s *Service) draft(ctx context.Context, db *gorm.DB, actor, id int64) (Draf
 }
 
 func (r *Runner) designTask(ctx context.Context, t *asynq.Task) error {
-	id, err := decode(t)
-	if err != nil {
-		return err
-	}
-	ok, err := r.claimJob(ctx, &Draft{}, id)
-	if err != nil || !ok {
-		return err
-	}
-	set, runErr := r.design(ctx, id)
-	return r.finishJob(ctx, &Draft{}, id, runErr, set)
+	return r.executeJob(ctx, t, &Draft{}, func(ctx context.Context, id int64) (map[string]any, error) {
+		result, basis, err := r.design(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"basis": mustJSON(basis), "result": mustJSON(result)}, nil
+	})
 }
 
 // design plans the analysis gaps the draft selects against the current
 // snapshots of the analysis' domain.
-func (r *Runner) design(ctx context.Context, id int64) (map[string]any, error) {
+func (r *Runner) design(ctx context.Context, id int64) (DraftResult, inventoryBasis, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.svc.cfg.AnalysisTimeout)
 	defer cancel()
 	var d Draft
 	if err := r.svc.db.WithContext(ctx).Take(&d, id).Error; err != nil {
-		return nil, notFound(err, ErrDraftNotFound, "load draft")
+		return DraftResult{}, inventoryBasis{}, notFound(err, ErrDraftNotFound, "load draft")
 	}
 	var a Analysis
 	if err := r.svc.db.WithContext(ctx).Take(&a, d.AnalysisID).Error; err != nil {
-		return nil, notFound(err, ErrAnalysisNotFound, "load analysis")
+		return DraftResult{}, inventoryBasis{}, notFound(err, ErrAnalysisNotFound, "load analysis")
 	}
 	// A re-design derives gaps from the same version of the saved request
 	// against today's immutable snapshots, never from a stale path.
 	req, err := r.svc.request(ctx, r.svc.db, a.CreatedBy, a.RequestID)
 	if err != nil {
-		return nil, err
+		return DraftResult{}, inventoryBasis{}, err
 	}
 	if req.Version != a.RequestVersion {
-		return nil, ErrConflict
+		return DraftResult{}, inventoryBasis{}, ErrConflict
 	}
 	rows, err := decodeRows(req.Rows)
 	if err != nil {
-		return nil, err
+		return DraftResult{}, inventoryBasis{}, err
 	}
 	if len(d.RowKeys) > 0 {
 		rows = slices.DeleteFunc(rows, func(r Row) bool { return !slices.Contains(d.RowKeys, r.Key) })
 	}
 	if len(rows) == 0 {
-		return nil, ErrRows
+		return DraftResult{}, inventoryBasis{}, ErrRows
 	}
 	inv, err := r.inventory(ctx, a.DomainID)
 	if err != nil {
-		return nil, err
+		return DraftResult{}, inventoryBasis{}, err
 	}
-	results, gaps, err := evaluateRows(ctx, rows, inv)
+	results, gaps, err := evaluateRows(ctx, rows, inv, true)
 	if err != nil {
-		return nil, err
+		return DraftResult{}, inventoryBasis{}, err
 	}
 	if len(gaps) > maxBatchRows {
-		return nil, ErrRows
+		return DraftResult{}, inventoryBasis{}, ErrRows
 	}
 	result, err := designRows(ctx, results, gaps, inv, r.svc.now())
 	if err != nil {
-		return nil, err
+		return DraftResult{}, inventoryBasis{}, err
 	}
-	return map[string]any{"basis": mustJSON(inv.snapshotBasis()), "result": mustJSON(result)}, nil
+	return result, inv.snapshotBasis(), nil
 }
 
 func designRows(ctx context.Context, rows []RowResult, gaps []designInput, inv *inventory, at time.Time) (DraftResult, error) {
@@ -341,9 +337,12 @@ func planGaps(ctx context.Context, dev *DraftDevice, base *fm.Firewall, gaps []d
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		in, gap, err := parseDesignGap(g)
-		if err != nil {
-			return err
+		in := design.Intent{
+			Src: g.Space.Src, Dst: g.Space.Dst, Service: g.Space.Service, FromZone: g.FromZone, ToZone: g.ToZone,
+		}
+		gap := DraftGap{
+			RowKey: g.RowKey, FromZone: g.FromZone, ToZone: g.ToZone,
+			Traffic: []string{g.Space.String()}, Disposition: "rejected",
 		}
 		intents = append(intents, in)
 		p, err := design.New(current, opts).Plan(in)
@@ -392,24 +391,6 @@ func renderPlan(vendor fm.Vendor, plan *design.Plan) (design.Script, error) {
 		return design.Script{}, err
 	}
 	return p.Render(plan)
-}
-
-func parseDesignGap(g designInput) (design.Intent, DraftGap, error) {
-	src, err := traffic.ParseAddressSet(g.Source)
-	if err != nil {
-		return design.Intent{}, DraftGap{}, err
-	}
-	dst, err := traffic.ParseAddressSet(g.Destination)
-	if err != nil {
-		return design.Intent{}, DraftGap{}, err
-	}
-	svc, err := traffic.ParseServiceSet(g.Service)
-	if err != nil {
-		return design.Intent{}, DraftGap{}, err
-	}
-	in := design.Intent{Src: src, Dst: dst, Service: svc, FromZone: g.FromZone, ToZone: g.ToZone}
-	gap := DraftGap{RowKey: g.RowKey, FromZone: g.FromZone, ToZone: g.ToZone, Traffic: []string{(traffic.Space{Src: src, Dst: dst, Service: svc}).String()}, Disposition: "rejected"}
-	return in, gap, nil
 }
 
 func verifyMergedPlan(base, current *fm.Firewall, merged *design.Plan, intents []design.Intent, at time.Time) error {

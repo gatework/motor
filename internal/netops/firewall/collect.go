@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/gatework/net-connector/terminal"
 	"github.com/gatework/netops/parse"
 
 	fm "github.com/gatework/firemon"
@@ -293,7 +294,7 @@ func (r *Runner) read(ctx context.Context, target access.Target, kind Collection
 	observedRole := haRole(ctx, sess, vendor)
 	role = &observedRole
 	if kind == CollectCapture {
-		cfg, err := sess.RunningConfig(ctx)
+		cfg, err := sess.Config(ctx)
 		switch {
 		case ctx.Err() != nil:
 			code = "cancelled"
@@ -316,7 +317,7 @@ func (r *Runner) read(ctx context.Context, target access.Target, kind Collection
 // not say.
 type roleSession interface {
 	Prompt() string
-	ReadCommand(ctx context.Context, command string) (string, error)
+	ReadResponse(ctx context.Context, command string) (terminal.Response, error)
 }
 
 func haRole(ctx context.Context, sess roleSession, vendor string) string {
@@ -330,8 +331,8 @@ func haRole(ctx context.Context, sess roleSession, vendor string) string {
 	}
 	role := p.HARole(sess.Prompt(), "")
 	if role == fm.HARoleUnknown && p.HAStateCommand != "" {
-		if out, err := sess.ReadCommand(ctx, p.HAStateCommand); err == nil {
-			role = p.HARole(sess.Prompt(), out)
+		if reply, err := sess.ReadResponse(ctx, p.HAStateCommand); err == nil {
+			role = p.HARole(sess.Prompt(), reply.Text())
 		}
 	}
 	return string(role)

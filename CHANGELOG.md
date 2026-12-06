@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The firewall cluster `failover` field. Operators confirm the active member
+  through the switchover endpoint.
+- Unused stored firewall design inputs. Drafts derive their inputs from the
+  current snapshots and the saved request version.
+
 ## [0.1.1] - 2026-12-06
 
 ### Changed

@@ -82,15 +82,7 @@ func (m model) typed(s *Service) ([]*fabricdevice.Switch, map[string]int64) {
 
 // Assessments returns one page of a fabric's assessment history.
 func (s *Service) Assessments(ctx context.Context, fabricID int64, q page.Query) (page.Result[Assessment], error) {
-	if _, err := s.load(ctx, fabricID); err != nil {
-		return page.Result[Assessment]{}, err
-	}
-	res, err := database.Paginate[Assessment](s.db.WithContext(ctx).Model(&Assessment{}).
-		Where("fabric_id = ?", fabricID).Order("id DESC"), q)
-	if err != nil {
-		return page.Result[Assessment]{}, fmt.Errorf("fabric: assessments: %w", err)
-	}
-	return res, nil
+	return listHistory[Assessment](ctx, s, fabricID, q)
 }
 
 // Findings returns one page of findings, most severe first.

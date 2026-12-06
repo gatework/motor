@@ -5,14 +5,44 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/gatework/motor/internal/app"
+	"github.com/gatework/motor/internal/iam"
+	"github.com/gatework/motor/internal/job"
+	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/circuit"
+	"github.com/gatework/motor/internal/netops/deploy"
+	"github.com/gatework/motor/internal/netops/device"
+	"github.com/gatework/motor/internal/netops/diagnostic"
+	"github.com/gatework/motor/internal/netops/fabric"
+	"github.com/gatework/motor/internal/netops/firewall"
+	"github.com/gatework/motor/internal/netops/wireless"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
+	"github.com/gatework/motor/internal/system"
 )
 
 func TestModels_MatchSchema(t *testing.T) {
 	t.Parallel()
 	db := dbtest.New(t)
-	for _, m := range app.Models() {
+	models := []any{
+		&iam.User{}, &iam.Role{}, &iam.UserRole{}, &iam.PermissionNode{}, &iam.RolePermission{},
+		&iam.Department{}, &iam.Post{}, &iam.UserMFA{}, &iam.RecoveryCode{},
+		&system.Dictionary{}, &system.Entry{}, &system.Setting{}, &system.LoginLog{}, &system.OperationLog{},
+		&job.Job{}, &job.Run{},
+		&device.Device{}, &device.Group{}, &device.SyncState{},
+		&circuit.Circuit{},
+		&access.ConnectionSetting{}, &access.Lease{}, &access.QuarantineRelease{}, &access.FabricLock{},
+		&diagnostic.Run{},
+		&deploy.Deployment{}, &deploy.Target{}, &deploy.Receipt{}, &deploy.Event{},
+		&wireless.Collection{}, &wireless.Coverage{}, &wireless.AccessPoint{},
+		&wireless.Radio{}, &wireless.BSS{}, &wireless.Client{},
+		&fabric.Fabric{}, &fabric.RuleSet{}, &fabric.Rule{}, &fabric.Member{}, &fabric.Observation{},
+		&fabric.Collection{}, &fabric.CollectionTarget{}, &fabric.Assessment{}, &fabric.Finding{},
+		&fabric.Change{}, &fabric.ChangeTarget{}, &fabric.Receipt{},
+		&firewall.Domain{}, &firewall.PolicyContext{}, &firewall.Confirmation{},
+		&firewall.Appliance{}, &firewall.Cluster{}, &firewall.Instance{}, &firewall.Snapshot{},
+		&firewall.Object{}, &firewall.ObjectRef{}, &firewall.Import{}, &firewall.Collection{},
+		&firewall.CollectionTarget{}, &firewall.Request{}, &firewall.Analysis{}, &firewall.Draft{}, &firewall.LifecycleJob{},
+	}
+	for _, m := range models {
 		parsed := &gorm.Statement{DB: db}
 		if err := parsed.Parse(m); err != nil {
 			t.Fatalf("parse %T: %v", m, err)

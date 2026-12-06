@@ -15,12 +15,6 @@ import (
 	"github.com/gatework/motor/internal/platform/page"
 )
 
-// Failover is the administrative policy for choosing a representative.
-type Failover string
-
-// FailoverManual requires an operator to confirm the representative.
-const FailoverManual Failover = "manual"
-
 // Cluster is one logical firewall: a standalone appliance or an HA group.
 // Only its active appliance takes part in policy queries, designs and
 // deployments.
@@ -29,7 +23,6 @@ type Cluster struct {
 	DomainID          int64      `json:"domainId"`
 	Name              string     `json:"name"`
 	Vendor            string     `json:"vendor"`
-	Failover          Failover   `json:"failover"`
 	ActiveApplianceID int64      `json:"activeApplianceId" gorm:"default:null"`
 	ConfirmedAt       *time.Time `json:"confirmedAt"`
 	ConfirmedBy       *int64     `json:"confirmedBy"`
@@ -87,10 +80,9 @@ type ClusterView struct {
 
 // ClusterUpdate edits a cluster and its default domain for future enrollment.
 type ClusterUpdate struct {
-	Name     string   `json:"name" binding:"required,max=120"`
-	DomainID int64    `json:"domainId" binding:"required,gt=0"`
-	Failover Failover `json:"failover" binding:"required,oneof=manual"`
-	Version  int64    `json:"version" binding:"required,gt=0"`
+	Name     string `json:"name" binding:"required,max=120"`
+	DomainID int64  `json:"domainId" binding:"required,gt=0"`
+	Version  int64  `json:"version" binding:"required,gt=0"`
 }
 
 // MemberInput adds a waiting appliance to a cluster as a standby member.
@@ -168,9 +160,6 @@ func (s *Service) clusterView(ctx context.Context, c Cluster) (ClusterView, erro
 		cm := ClusterMember{
 			ApplianceID: m.ID, DeviceID: m.DeviceID, Name: m.Name, IP: m.IP, Role: designatedRole(c.ActiveApplianceID, m.ID),
 			ObservedRole: m.ObservedRole, ObservedAt: m.ObservedAt, InstanceIDs: []int64{},
-		}
-		if m.ID == c.ActiveApplianceID {
-			cm.Role = RoleActive
 		}
 		for _, i := range insts {
 			if i.DeviceID != nil && *i.DeviceID == m.DeviceID {
@@ -306,7 +295,7 @@ func (s *Service) UpdateCluster(ctx context.Context, actor, id int64, in Cluster
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := s.now()
 		res := tx.Model(&Cluster{}).Where("id = ? AND version = ? AND retired_at IS NULL", id, in.Version).Updates(map[string]any{
-			"name": strings.TrimSpace(in.Name), "domain_id": in.DomainID, "failover": FailoverManual,
+			"name": strings.TrimSpace(in.Name), "domain_id": in.DomainID,
 			"version": gorm.Expr("version + 1"), "updated_by": actor, "updated_at": now,
 		})
 		if res.Error != nil {
@@ -354,7 +343,7 @@ func (s *Service) AddMember(ctx context.Context, actor, id int64, in MemberInput
 		deviceID := a.DeviceID
 		inst := Instance{
 			DeviceID: &deviceID, ClusterID: &c.ID, DomainID: c.DomainID, Name: a.Name, Vendor: c.Vendor,
-			ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
+			Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 		}
 		if err := insertMember(tx, &inst, 0); err != nil {
 			return err

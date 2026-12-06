@@ -47,13 +47,8 @@ type Leaser interface {
 
 // Session reads a connected device.
 type Session interface {
-	// RunningConfig returns the running configuration text.
-	RunningConfig(ctx context.Context) (string, error)
-	// Prompt is the device prompt, which shows the HA role on most HA
-	// members.
-	Prompt() string
-	// ReadCommand runs a read-only command and returns its output.
-	ReadCommand(ctx context.Context, cmd string) (string, error)
+	roleSession
+	Config(ctx context.Context) (string, error)
 	Close() error
 }
 
@@ -67,24 +62,9 @@ func ConnectorDialer() Dialer {
 		if err != nil {
 			return nil, err // a nil interface, not a nil session in one
 		}
-		return deviceSession{d: d}, nil
+		return d, nil
 	}
 }
-
-// deviceSession adapts a net-connector device to Session.
-type deviceSession struct{ d *access.Session }
-
-func (s deviceSession) RunningConfig(ctx context.Context) (string, error) {
-	return s.d.Config(ctx)
-}
-
-func (s deviceSession) Prompt() string { return s.d.Prompt() }
-
-func (s deviceSession) ReadCommand(ctx context.Context, cmd string) (string, error) {
-	return s.d.ReadCommand(ctx, cmd)
-}
-
-func (s deviceSession) Close() error { return s.d.Close() }
 
 // Runner executes firewall tasks in the worker.
 type Runner struct {
@@ -122,15 +102,10 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 // Schedule returns the periodic entries: recovery, and discovery of the
 // firewalls the device inventory holds.
 func (r *Runner) Schedule() []*asynq.PeriodicTaskConfig {
-	return []*asynq.PeriodicTaskConfig{{
-		Cronspec: "@every 1m",
-		Task:     asynq.NewTask(TypeRecover, nil),
-		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(50 * time.Second)},
-	}, {
-		Cronspec: "@every 5m",
-		Task:     asynq.NewTask(TypeDiscover, nil),
-		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(4 * time.Minute)},
-	}}
+	return []*asynq.PeriodicTaskConfig{
+		task.Maintenance(TypeRecover, "1m", 50*time.Second),
+		task.Maintenance(TypeDiscover, "5m", 4*time.Minute),
+	}
 }
 
 // discoverTask records the inventory's firewalls as appliances.
@@ -151,6 +126,19 @@ func decode(t *asynq.Task) (int64, error) {
 		return 0, fmt.Errorf("firewall: decode %s payload: %w", t.Type(), asynq.SkipRetry)
 	}
 	return p.ID, nil
+}
+
+func (r *Runner) executeJob(ctx context.Context, t *asynq.Task, model any, work func(context.Context, int64) (map[string]any, error)) error {
+	id, err := decode(t)
+	if err != nil {
+		return err
+	}
+	ok, err := r.claimJob(ctx, model, id)
+	if err != nil || !ok {
+		return err
+	}
+	columns, workErr := work(ctx, id)
+	return r.finishJob(ctx, model, id, workErr, columns)
 }
 
 // claimJob moves a queued import, analysis or draft to running. Losing

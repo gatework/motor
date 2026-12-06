@@ -2,8 +2,6 @@ package firewall
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +12,7 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/netops/access"
@@ -191,8 +190,7 @@ func collectTask(id int64) enqueueSpec {
 // hashOf fingerprints request content for idempotency checks.
 func hashOf(v any) string {
 	b, _ := json.Marshal(v) //nolint:errchkjson // plain request structs always encode
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return string(evidence.DigestOf(b))
 }
 
 // keyed is a row created idempotently by (created_by, request_key).

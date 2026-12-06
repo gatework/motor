@@ -22,6 +22,7 @@ import (
 	"github.com/gatework/motor/internal/netops/firewall"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
 	"github.com/gatework/motor/internal/platform/page"
+	"github.com/gatework/net-connector/terminal"
 )
 
 // queue records enqueued tasks and cancellations.
@@ -74,11 +75,13 @@ func (r resolver) Resolve(ctx context.Context, id int64, _ access.Mode) (access.
 
 type session struct{ config, prompt string }
 
-func (s session) RunningConfig(context.Context) (string, error) { return s.config, nil }
+func (s session) Config(context.Context) (string, error) { return s.config, nil }
 
 func (s session) Prompt() string { return s.prompt }
 
-func (s session) ReadCommand(context.Context, string) (string, error) { return "", nil }
+func (s session) ReadResponse(context.Context, string) (terminal.Response, error) {
+	return terminal.Response{}, nil
+}
 
 func (s session) Close() error { return nil }
 
@@ -555,33 +558,6 @@ func TestCollection(t *testing.T) {
 	}
 	if _, err := f.svc.CreateCollection(ctx, 1, firewall.CollectionInput{RequestKey: key5, Kind: firewall.CollectCapture, InstanceIDs: []int64{999}}); !errors.Is(err, firewall.ErrInstanceNotFound) {
 		t.Fatalf("CreateCollection(missing) = %v", err)
-	}
-}
-
-func TestModels_MatchSchema(t *testing.T) {
-	t.Parallel()
-	db := dbtest.New(t)
-	for _, m := range firewall.Models() {
-		stmt := &gorm.Statement{DB: db}
-		if err := stmt.Parse(m); err != nil {
-			t.Fatalf("parse %T: %v", m, err)
-		}
-		cols, err := db.Migrator().ColumnTypes(m)
-		if err != nil {
-			t.Fatalf("columns of %s: %v", stmt.Schema.Table, err)
-		}
-		have := map[string]bool{}
-		for _, c := range cols {
-			have[c.Name()] = true
-		}
-		if len(have) == 0 {
-			t.Errorf("%T: table %s does not exist", m, stmt.Schema.Table)
-		}
-		for _, fl := range stmt.Schema.Fields {
-			if fl.DBName != "" && !have[fl.DBName] {
-				t.Errorf("%T: column %s.%s does not exist", m, stmt.Schema.Table, fl.DBName)
-			}
-		}
 	}
 }
 

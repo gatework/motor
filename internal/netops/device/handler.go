@@ -98,13 +98,9 @@ func (h *Handler) get(c *gin.Context) {
 }
 
 func (h *Handler) update(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in Update
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -178,13 +174,9 @@ func (h *Handler) createGroup(c *gin.Context) {
 }
 
 func (h *Handler) updateGroup(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in GroupInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

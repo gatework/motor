@@ -46,6 +46,17 @@ func New[T any](list []T, count int64, q Query) Result[T] {
 	return Result[T]{List: list, Count: count, PageIndex: q.PageIndex, PageSize: q.PageSize}
 }
 
+// Slice returns one page of an already ordered list.
+func Slice[T any](list []T, q Query) Result[T] {
+	q = q.Normalize()
+	if q.PageIndex-1 > len(list)/q.PageSize {
+		return New[T](nil, int64(len(list)), q)
+	}
+	start := q.Offset()
+	end := start + min(q.PageSize, len(list)-start)
+	return New(list[start:end], int64(len(list)), q)
+}
+
 // Map converts every item of r.
 func Map[T, U any](r Result[T], fn func(T) U) Result[U] {
 	out := make([]U, len(r.List))

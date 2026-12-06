@@ -140,6 +140,19 @@ func (s *Service) List(ctx context.Context, f Filter) (page.Result[Summary], err
 	return out, nil
 }
 
+func listHistory[T any](ctx context.Context, s *Service, fabricID int64, q page.Query) (page.Result[T], error) {
+	if _, err := s.load(ctx, fabricID); err != nil {
+		return page.Result[T]{}, err
+	}
+	model := new(T)
+	res, err := database.Paginate[T](s.db.WithContext(ctx).Model(model).
+		Where("fabric_id = ?", fabricID).Order("id DESC"), q)
+	if err != nil {
+		return page.Result[T]{}, fmt.Errorf("fabric: list %T for fabric %d: %w", model, fabricID, err)
+	}
+	return res, nil
+}
+
 // Get returns one fabric with its summary.
 func (s *Service) Get(ctx context.Context, id int64) (Summary, error) {
 	f, err := s.load(ctx, id)

@@ -91,13 +91,9 @@ func (h *AdminHandler) createUser(c *gin.Context) {
 }
 
 func (h *AdminHandler) updateUser(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in UserInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -106,13 +102,9 @@ func (h *AdminHandler) updateUser(c *gin.Context) {
 }
 
 func (h *AdminHandler) setUserStatus(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var req statusRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -120,13 +112,9 @@ func (h *AdminHandler) setUserStatus(c *gin.Context) {
 }
 
 func (h *AdminHandler) resetPassword(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var req passwordRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -178,13 +166,9 @@ func (h *AdminHandler) createRole(c *gin.Context) {
 }
 
 func (h *AdminHandler) updateRole(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in RoleInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -197,13 +181,9 @@ type rolePermissionsRequest struct {
 }
 
 func (h *AdminHandler) setRolePermissions(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var req rolePermissionsRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -211,13 +191,9 @@ func (h *AdminHandler) setRolePermissions(c *gin.Context) {
 }
 
 func (h *AdminHandler) setRoleStatus(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var req statusRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -254,13 +230,9 @@ func (h *AdminHandler) createDepartment(c *gin.Context) {
 }
 
 func (h *AdminHandler) updateDepartment(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in DepartmentInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -297,13 +269,9 @@ func (h *AdminHandler) createPost(c *gin.Context) {
 }
 
 func (h *AdminHandler) updatePost(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in PostInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

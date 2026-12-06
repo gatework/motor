@@ -280,7 +280,7 @@ func (s *Service) createInstance(ctx context.Context, tx *gorm.DB, actor int64, 
 	deviceID := d.ID
 	inst := Instance{
 		DeviceID: &deviceID, ClusterID: &c.ID, DomainID: domainID, Name: name, Vendor: c.Vendor, Context: ctxName,
-		ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
+		Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 	}
 	if err := insertMember(tx, &inst, in.DomainID); err != nil {
 		return Instance{}, err
@@ -302,7 +302,7 @@ func (s *Service) createOffline(ctx context.Context, tx *gorm.DB, actor int64, i
 	}
 	inst := Instance{
 		DomainID: domainID, Name: name, Vendor: in.Vendor, Context: strings.TrimSpace(in.Context),
-		ProtectedZones: []string{}, ProtectedNetworks: []string{}, Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
+		Version: 1, CreatedBy: &actor, UpdatedBy: &actor,
 	}
 	if err := insertMember(tx, &inst, in.DomainID); err != nil {
 		return Instance{}, err
@@ -407,7 +407,7 @@ func (s *Service) Coverage(ctx context.Context, id int64) (Coverage, error) {
 	}
 	out := Coverage{
 		InstanceID: id, Origin: "none", Networks: []string{}, Zones: []ZoneCoverage{}, Version: inst.Version,
-		ProtectedZones: nonNil(inst.ProtectedZones), ProtectedNetworks: nonNil(inst.ProtectedNetworks),
+		ProtectedZones: nonNilSlice(inst.ProtectedZones), ProtectedNetworks: nonNilSlice(inst.ProtectedNetworks),
 	}
 	if snap == nil {
 		return out, nil
@@ -420,7 +420,7 @@ func (s *Service) Coverage(ctx context.Context, id int64) (Coverage, error) {
 	sc := newScope(inst, *snap)
 	bindings := storedBindings(inst)
 	for zid, nets := range effectiveZoneNetworks(inst, *snap) {
-		out.Zones = append(out.Zones, ZoneCoverage{ID: zid, Name: cmp.Or(names[zid], zid), Networks: nonNil(nets), BoundNetworks: nonNil(bindings[zid]), Protected: sc.zones[zid]})
+		out.Zones = append(out.Zones, ZoneCoverage{ID: zid, Name: cmp.Or(names[zid], zid), Networks: nonNilSlice(nets), BoundNetworks: nonNilSlice(bindings[zid]), Protected: sc.zones[zid]})
 	}
 	slices.SortFunc(out.Zones, func(a, b ZoneCoverage) int { return strings.Compare(a.ID, b.ID) })
 	out.Origin, out.Networks = sc.origin, formatRanges(sc.networks.Ranges())

@@ -14,6 +14,7 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
+	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/fabric"
@@ -54,7 +55,7 @@ func (canceller) CancelProcessing(string) error { return nil }
 
 // network is a set of fake NX-OS devices keyed by IP. A device answers
 // "show running-config" with its configuration and every other show command
-// with empty output; Execute applies its write function.
+// with empty output; ExecuteScript applies its write function.
 type network struct {
 	mu      sync.Mutex
 	configs map[string]string
@@ -67,7 +68,7 @@ type session struct {
 	ip  string
 }
 
-func (s session) Read(_ context.Context, command string) (string, error) {
+func (s session) Show(_ context.Context, command string) (string, error) {
 	s.net.mu.Lock()
 	defer s.net.mu.Unlock()
 	body := ""
@@ -77,7 +78,7 @@ func (s session) Read(_ context.Context, command string) (string, error) {
 	return body, nil
 }
 
-func (s session) Execute(_ context.Context, script access.Script) (access.Result, error) {
+func (s session) ExecuteScript(_ context.Context, script access.Script) (access.Result, error) {
 	s.net.mu.Lock()
 	defer s.net.mu.Unlock()
 	if s.net.execErr != nil {
@@ -201,7 +202,7 @@ func TestMembership(t *testing.T) {
 	if err != nil || pinned.Status != fabric.StatusManual || *pinned.FabricID != other.ID {
 		t.Fatalf("SetMember(manual) = %+v, %v", pinned, err)
 	}
-	if _, err := f.svc.ApplyRules(ctx); err != nil {
+	if err := f.svc.ApplyRules(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.SetMember(ctx, 1, lef3.ID, fabric.MemberInput{Version: cur.Version, Source: fabric.SourceAuto}); !errors.Is(err, fabric.ErrMemberConflict) {
@@ -552,6 +553,40 @@ func TestEndpoints_RejectsPartialKeyword(t *testing.T) {
 	}
 }
 
+func TestEndpoints_MatchesMACAcrossDimensions(t *testing.T) {
+	t.Parallel()
+	f := setup(t, false)
+	now := time.Now()
+	rows := []fabric.Observation{
+		{Dimension: string(fabricdevice.DimMACs), Data: json.RawMessage(`{"format":1,"facts":[{"mac":"0050.56BF.12AB","port":"Eth1/1"}]}`)},
+		{Dimension: string(fabricdevice.DimL2Routes), Data: json.RawMessage(`{"format":1,"facts":[{"mac":"00:50:56:bf:12:ab"}]}`)},
+		{Dimension: string(fabricdevice.DimMACIPs), Data: json.RawMessage(`{"format":1,"facts":[{"mac":"00-50-56-bf-12-ab","ip":"192.0.2.20"}]}`)},
+	}
+	for i := range rows {
+		rows[i].DeviceID = f.leaf["SZX9-LEF01"].ID
+		rows[i].Status, rows[i].AttemptStatus = "complete", "complete"
+		rows[i].ObservedAt, rows[i].AttemptedAt = now, now
+	}
+	if err := f.db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.svc.Endpoints(t.Context(), fabric.EndpointFilter{Keyword: "00:50:56:BF:12:AB", FabricID: f.fabric.ID})
+	if err != nil || out.Count != 3 || len(out.List) != 3 {
+		t.Fatalf("endpoint matches = %+v, %v", out, err)
+	}
+	sources := map[string]bool{}
+	for _, e := range out.List {
+		if e.MAC != "0050.56bf.12ab" || e.DeviceID != rows[0].DeviceID || e.Evidence != "complete" {
+			t.Fatalf("endpoint evidence = %+v", e)
+		}
+		sources[e.Source] = true
+	}
+	want := map[string]bool{"mac_addresses": true, "l2route_macs": true, "l2route_mac_ips": true}
+	if diff := cmp.Diff(want, sources); diff != "" {
+		t.Fatalf("endpoint sources (-want +got):\n%s", diff)
+	}
+}
+
 func TestSchedule_QueuesDueCollections(t *testing.T) {
 	t.Parallel()
 	f := setup(t, false)
@@ -571,33 +606,5 @@ func TestSchedule_QueuesDueCollections(t *testing.T) {
 	}
 	if err := f.runner.RunRecover(ctx); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestModels_MatchSchema(t *testing.T) {
-	t.Parallel()
-	db := dbtest.New(t)
-	for _, m := range []any{
-		&fabric.Fabric{}, &fabric.RuleSet{}, &fabric.Rule{}, &fabric.Member{}, &fabric.Observation{},
-		&fabric.Collection{}, &fabric.CollectionTarget{}, &fabric.Assessment{}, &fabric.Finding{},
-		&fabric.Change{}, &fabric.ChangeTarget{}, &fabric.Receipt{},
-	} {
-		stmt := &gorm.Statement{DB: db}
-		if err := stmt.Parse(m); err != nil {
-			t.Fatalf("parse %T: %v", m, err)
-		}
-		cols, err := db.Migrator().ColumnTypes(m)
-		if err != nil {
-			t.Fatalf("columns of %s: %v", stmt.Schema.Table, err)
-		}
-		have := map[string]bool{}
-		for _, c := range cols {
-			have[c.Name()] = true
-		}
-		for _, f := range stmt.Schema.Fields {
-			if f.DBName != "" && !have[f.DBName] {
-				t.Errorf("%T: column %s.%s does not exist", m, stmt.Schema.Table, f.DBName)
-			}
-		}
 	}
 }

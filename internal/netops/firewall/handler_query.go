@@ -7,6 +7,7 @@ import (
 
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
+	"github.com/gatework/motor/internal/platform/httpx"
 	"github.com/gatework/motor/internal/platform/page"
 )
 
@@ -116,13 +117,9 @@ func (h *Handler) updateDraft(c *gin.Context) {
 	})
 }
 
-type versionBody struct {
-	Version int64 `json:"version" binding:"required,gt=0"`
-}
-
 func (h *Handler) reanalyze(c *gin.Context) {
 	actor := auth.Actor(c)
-	withBody(c, func(ctx context.Context, id int64, in versionBody) (DraftView, error) {
+	withBody(c, func(ctx context.Context, id int64, in httpx.Version) (DraftView, error) {
 		return h.svc.Reanalyze(ctx, actor, id, in.Version)
 	})
 }

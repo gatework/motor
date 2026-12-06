@@ -92,13 +92,9 @@ func (s *Service) Approve(ctx context.Context, actor, id int64, in Approval) (De
 }
 
 func (h *Handler) approve(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in Approval
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

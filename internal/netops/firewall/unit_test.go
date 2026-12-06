@@ -253,19 +253,26 @@ func TestAnalyzeAndDesignOffline(t *testing.T) {
 	rows := []Row{{Key: "web", Source: "192.0.2.10", Destination: "198.51.100.20", Service: "443"},
 		{Key: "ssh", Source: "192.0.2.10", Destination: "198.51.100.30", Service: "22"},
 		{Key: "invalid", Source: "192.0.2.300", Destination: "198.51.100.30", Service: "22"}}
-	results, gaps, err := evaluateRows(t.Context(), rows, i)
+	results, gaps, err := evaluateRows(t.Context(), rows, i, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if sum := summarize(results); sum.Allowed != 1 || sum.Denied != 1 || sum.Invalid != 1 || len(gaps) != 1 {
 		t.Fatalf("summary=%+v gaps=%+v results=%+v", sum, gaps, results)
 	}
+	analysis, unused, err := evaluateRows(t.Context(), rows, i, false)
+	if err != nil || len(unused) != 0 {
+		t.Fatalf("evaluate without collecting gaps: gaps=%+v err=%v", unused, err)
+	}
+	if diff := cmp.Diff(results, analysis); diff != "" {
+		t.Fatalf("analysis changed when omitting gaps (-want +got):\n%s", diff)
+	}
 	ds, err := designRows(t.Context(), results[:2], gaps, i, time.Now())
 	if err != nil || !ds.Verified || len(ds.Devices) != 1 || ds.Devices[0].Plan == nil || !ds.Devices[0].Plan.Proof.NATUnchanged {
 		t.Fatalf("design=%+v errors=%v", ds, err)
 	}
 	i.incomplete = []int64{2}
-	results, gaps, err = evaluateRows(t.Context(), rows[:2], i)
+	results, gaps, err = evaluateRows(t.Context(), rows[:2], i, true)
 	if err != nil || len(gaps) != 0 || results[0].Verdict != VerdictUnknown || results[1].Verdict != VerdictUnknown {
 		t.Fatalf("partial inventory: %+v gaps=%v err=%v", results, gaps, err)
 	}
@@ -342,7 +349,7 @@ func TestHillstoneDraftRendersVerifiedGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := &inventory{native: native, names: map[int64]string{1: "stone"}, basis: map[int64]int64{1: 1}, revisions: map[int64]string{1: "archive"}, scopes: map[int64]scope{1: {all: true}}}
-	rows, gaps, err := evaluateRows(t.Context(), []Row{{Source: "192.0.2.10", Destination: "198.51.100.30", Service: "22"}}, i)
+	rows, gaps, err := evaluateRows(t.Context(), []Row{{Source: "192.0.2.10", Destination: "198.51.100.30", Service: "22"}}, i, true)
 	if err != nil || len(gaps) != 1 {
 		t.Fatalf("analysis=%+v gaps=%+v err=%v", rows, gaps, err)
 	}

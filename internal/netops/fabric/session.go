@@ -9,8 +9,8 @@ import (
 
 // Conversation is one exclusive switch session borrowed by a collection or change.
 type Conversation interface {
-	Read(ctx context.Context, command string) (string, error)
-	Execute(ctx context.Context, script access.Script) (access.Result, error)
+	Show(ctx context.Context, command string) (string, error)
+	ExecuteScript(ctx context.Context, script access.Script) (access.Result, error)
 }
 
 // Dialer opens a session to a resolved target and closes it after run.
@@ -24,16 +24,6 @@ func ConnectorDialer() Dialer {
 			return err
 		}
 		defer func() { err = errors.Join(err, s.Close()) }()
-		return run(ctx, conversation{s})
+		return run(ctx, s)
 	}
-}
-
-type conversation struct{ s *access.Session }
-
-func (c conversation) Read(ctx context.Context, command string) (string, error) {
-	return c.s.Show(ctx, command)
-}
-
-func (c conversation) Execute(ctx context.Context, script access.Script) (access.Result, error) {
-	return c.s.ExecuteScript(ctx, script)
 }

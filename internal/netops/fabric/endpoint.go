@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	sdk "github.com/gatework/fabric"
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/netops/evidence"
 
@@ -46,7 +47,7 @@ type Endpoint struct {
 
 // endpointQuery is a parsed search keyword: a MAC or a prefix.
 type endpointQuery struct {
-	mac    string
+	mac    sdk.MAC
 	prefix netip.Prefix
 }
 
@@ -84,10 +85,7 @@ func (s *Service) Endpoints(ctx context.Context, f EndpointFilter) (page.Result[
 	slices.SortStableFunc(out, func(a, b Endpoint) int {
 		return cmp.Or(cmp.Compare(a.FabricCode, b.FabricCode), cmp.Compare(a.Location, b.Location), cmp.Compare(a.DeviceName, b.DeviceName))
 	})
-	pq := f.Normalize()
-	start := min(pq.Offset(), len(out))
-	end := min(start+pq.PageSize, len(out))
-	return page.New(out[start:end], int64(len(out)), pq), nil
+	return page.Slice(out, f.Query), nil
 }
 
 // find returns the device's observations of the endpoint.
@@ -100,7 +98,7 @@ func (q endpointQuery) find(base Endpoint, td *fabricdevice.Switch, obs map[stri
 	}
 	if q.mac != "" {
 		for _, m := range td.State.MACs {
-			if normalizeMAC(string(m.MAC)) != q.mac {
+			if m.MAC != q.mac {
 				continue
 			}
 			e := base
@@ -115,14 +113,17 @@ func (q endpointQuery) find(base Endpoint, td *fabricdevice.Switch, obs map[stri
 			out = append(out, stamp(e, fabricdevice.DimMACs))
 		}
 		for _, r := range td.State.L2Routes {
-			if normalizeMAC(string(r.MAC)) == q.mac {
+			if r.MAC == q.mac {
 				out = append(out, stamp(routeEndpoint(base, string(r.MAC), "", r.Topology, r.Producer, r.NextHops), fabricdevice.DimL2Routes))
 			}
 		}
 	}
 	for _, r := range td.State.MACIPs {
-		addr, err := netip.ParseAddr(r.IP)
-		hit := (q.mac != "" && normalizeMAC(string(r.MAC)) == q.mac) || (q.mac == "" && err == nil && q.prefix.Contains(addr))
+		hit := r.MAC == q.mac
+		if q.mac == "" {
+			addr, err := netip.ParseAddr(r.IP)
+			hit = err == nil && q.prefix.Contains(addr)
+		}
 		if hit {
 			out = append(out, stamp(routeEndpoint(base, string(r.MAC), r.IP, r.Topology, r.Producer, r.NextHops), fabricdevice.DimMACIPs))
 		}
@@ -157,27 +158,8 @@ func parseEndpoint(keyword string) (endpointQuery, error) {
 	if p, err := netip.ParsePrefix(k); err == nil {
 		return endpointQuery{prefix: p.Masked()}, nil
 	}
-	if mac := normalizeMAC(k); mac != "" {
+	if mac, err := sdk.ParseMAC(k); err == nil {
 		return endpointQuery{mac: mac}, nil
 	}
 	return endpointQuery{}, ErrEndpointKeyword
-}
-
-// normalizeMAC returns the 12 lowercase hex digits of a MAC in any common
-// notation, or "" when s is not one.
-func normalizeMAC(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
-			b.WriteRune(r)
-		case r == ':' || r == '-' || r == '.':
-		default:
-			return ""
-		}
-	}
-	if b.Len() != 12 {
-		return ""
-	}
-	return b.String()
 }

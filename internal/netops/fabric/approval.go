@@ -58,12 +58,9 @@ func (s *Service) ApproveChange(ctx context.Context, actor, id int64, in Review)
 }
 
 func (h *Handler) approve(c *gin.Context) {
-	id, ok := paramID(c, "changeId")
-	if !ok {
-		return
-	}
 	var req Review
-	if err := httpx.BindJSON(c, &req); err != nil {
+	id, err := httpx.BindIDJSON(c, "changeId", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

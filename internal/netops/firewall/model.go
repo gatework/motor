@@ -159,12 +159,3 @@ type Import struct {
 
 // TableName implements gorm's tabler.
 func (Import) TableName() string { return "firewall_imports" }
-
-// Models lists every GORM model of the package, for the schema
-// consistency test in internal/app.
-func Models() []any {
-	return []any{
-		&Domain{}, &PolicyContext{}, &Confirmation{}, &Appliance{}, &Cluster{}, &Instance{}, &Snapshot{}, &Object{}, &ObjectRef{}, &Import{},
-		&Collection{}, &CollectionTarget{}, &Request{}, &Analysis{}, &Draft{}, &LifecycleJob{},
-	}
-}

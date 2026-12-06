@@ -2,8 +2,6 @@ package deploy
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +16,7 @@ import (
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
+	"github.com/gatework/netops/evidence"
 )
 
 // Errors returned by the deploy package.
@@ -106,10 +105,13 @@ func NewService(db *gorm.DB, tasks *asynq.Client, inspector *asynq.Inspector, re
 	return &Service{db: db, tasks: tasks, inspector: inspector, resolver: resolver, cfg: cfg, now: time.Now}
 }
 
+// Enabled reports whether the server permits deployment execution.
+func (s *Service) Enabled() bool { return s.cfg.Enabled }
+
 // Options describes the limits operators work within.
 func (s *Service) Options() map[string]any {
 	return map[string]any{
-		"enabled": s.cfg.Enabled, "maxTargets": s.cfg.MaxTargets,
+		"enabled": s.Enabled(), "maxTargets": s.cfg.MaxTargets,
 		"maxScriptBytes": s.cfg.MaxScriptBytes, "targetTimeoutSeconds": int(s.cfg.TargetTimeout.Seconds()),
 	}
 }
@@ -183,7 +185,7 @@ func (s *Service) Target(ctx context.Context, deploymentID, targetID int64) (Tar
 // Create records a deployment. Repeating a request with the same key and
 // content returns the deployment created the first time.
 func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment, error) {
-	if !s.cfg.Enabled {
+	if !s.Enabled() {
 		return Deployment{}, ErrDisabled
 	}
 	hash := payloadHash(in)
@@ -266,7 +268,7 @@ func (s *Service) Update(ctx context.Context, actor, id int64, in Input) (Deploy
 
 // Execute queues a draft or scheduled deployment now.
 func (s *Service) Execute(ctx context.Context, actor, id, version int64) error {
-	if !s.cfg.Enabled {
+	if !s.Enabled() {
 		return ErrDisabled
 	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -340,14 +342,14 @@ func (s *Service) Cancel(ctx context.Context, actor, id int64) error {
 // Retry creates a new draft deployment of the targets that failed before
 // anything was written. Uncertain targets are never retried.
 func (s *Service) Retry(ctx context.Context, actor, id int64, requestKey string) (Deployment, error) {
-	if !s.cfg.Enabled {
+	if !s.Enabled() {
 		return Deployment{}, ErrDisabled
 	}
 	src, err := s.Get(ctx, id)
 	if err != nil {
 		return Deployment{}, err
 	}
-	if src.TemplateID == "firewall-policy" || src.TemplateID == "wireless-client" {
+	if ManagedKind(src.TemplateID).valid() {
 		return Deployment{}, ErrNothingToRetry.WithMessage("请从当前业务记录重新生成变更草稿")
 	}
 	var in []TargetInput
@@ -418,8 +420,8 @@ func (s *Service) prepare(ctx context.Context, in []TargetInput, tpl *Template) 
 		if t.ExpectedProfile != nil && *t.ExpectedProfile != target.Profile {
 			return nil, ErrProfileMismatch
 		}
-		sum := sha256.Sum256([]byte(t.Script))
-		out = append(out, prepared{in: t, target: target, sum: hex.EncodeToString(sum[:]), command: len(script)})
+		sum := evidence.DigestString(t.Script)
+		out = append(out, prepared{in: t, target: target, sum: string(sum), command: len(script)})
 	}
 	return out, nil
 }
@@ -480,6 +482,5 @@ func payloadHash(in Input) string {
 		Managed     *ManagedPlan
 		TemplateID  string
 	}{in.Title, in.ScheduledAt, in.Targets, in.managed, templateID})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return string(evidence.DigestOf(b))
 }

@@ -2,8 +2,6 @@ package fabric
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +15,7 @@ import (
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
 	"github.com/gatework/motor/internal/platform/task"
+	"github.com/gatework/netops/evidence"
 )
 
 // ChangeInput previews a change: the targets must be listed and all
@@ -109,15 +108,7 @@ func (s *Service) CreateChange(ctx context.Context, actor, fabricID int64, in Ch
 
 // Changes returns one page of a fabric's changes, newest first.
 func (s *Service) Changes(ctx context.Context, fabricID int64, q page.Query) (page.Result[Change], error) {
-	if _, err := s.load(ctx, fabricID); err != nil {
-		return page.Result[Change]{}, err
-	}
-	res, err := database.Paginate[Change](s.db.WithContext(ctx).Model(&Change{}).
-		Where("fabric_id = ?", fabricID).Order("id DESC"), q)
-	if err != nil {
-		return page.Result[Change]{}, fmt.Errorf("fabric: changes: %w", err)
-	}
-	return res, nil
+	return listHistory[Change](ctx, s, fabricID, q)
 }
 
 // ChangeForTarget locates a device's recorded change from its lease holder.
@@ -148,21 +139,23 @@ func (s *Service) Change(ctx context.Context, id int64) (ChangeDetail, error) {
 	for _, t := range targets {
 		ids = append(ids, t.ID)
 	}
-	var receipts []Receipt
+	byTarget := make(map[int64][]Receipt, len(targets))
 	if len(ids) > 0 {
+		var receipts []Receipt
 		if err := db.Where("target_id IN ?", ids).Order("target_id, step").Find(&receipts).Error; err != nil {
 			return ChangeDetail{}, fmt.Errorf("fabric: change receipts %d: %w", id, err)
+		}
+		for _, r := range receipts {
+			byTarget[r.TargetID] = append(byTarget[r.TargetID], r)
 		}
 	}
 	out := ChangeDetail{Change: ch, Targets: make([]ChangeTargetDetail, 0, len(targets))}
 	for _, t := range targets {
-		d := ChangeTargetDetail{ChangeTarget: t, Receipts: []Receipt{}}
-		for _, r := range receipts {
-			if r.TargetID == t.ID {
-				d.Receipts = append(d.Receipts, r)
-			}
+		receipts := byTarget[t.ID]
+		if receipts == nil {
+			receipts = []Receipt{}
 		}
-		out.Targets = append(out.Targets, d)
+		out.Targets = append(out.Targets, ChangeTargetDetail{ChangeTarget: t, Receipts: receipts})
 	}
 	return out, nil
 }
@@ -267,17 +260,9 @@ func (s *Service) CancelChange(ctx context.Context, actor, id int64) error {
 }
 
 func (s *Service) enqueueChange(ctx context.Context, ch Change) error {
-	b, err := json.Marshal(idPayload{ID: ch.ID})
-	if err != nil {
-		return fmt.Errorf("fabric: encode change: %w", err)
-	}
-	_, err = s.tasks.EnqueueContext(ctx, asynq.NewTask(TypeChange, b),
+	return s.enqueue(ctx, TypeChange, ch.ID,
 		asynq.Queue(task.QueueCritical), asynq.MaxRetry(0), asynq.TaskID(changeTaskID(ch.ID)),
 		asynq.Timeout(s.changeBudget(ch.TargetCount)))
-	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
-		return fmt.Errorf("fabric: enqueue change %d: %w", ch.ID, err)
-	}
-	return nil
 }
 
 // changeBudget is how long a change of n targets may run.
@@ -345,8 +330,7 @@ func specHash(fabricID int64, spec ChangeSpec) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("fabric: hash change: %w", err)
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return string(evidence.DigestOf(b)), nil
 }
 
 func nameOr(c Candidate) string {

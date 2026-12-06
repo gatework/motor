@@ -91,13 +91,9 @@ func (h *Handler) create(c *gin.Context) {
 }
 
 func (h *Handler) update(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in Input
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -105,18 +101,10 @@ func (h *Handler) update(c *gin.Context) {
 	httpx.Respond(c, res, err)
 }
 
-type versionRequest struct {
-	Version int64 `json:"version" binding:"required,gt=0"`
-}
-
 func (h *Handler) execute(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
+	var req httpx.Version
+	id, err := httpx.BindIDJSON(c, "id", &req)
 	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	var req versionRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -137,13 +125,9 @@ type retryRequest struct {
 }
 
 func (h *Handler) retry(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var req retryRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

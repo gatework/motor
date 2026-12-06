@@ -117,13 +117,9 @@ func (h *Handler) accessPoint(c *gin.Context) {
 }
 
 func (h *Handler) management(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in ManagementInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -132,13 +128,9 @@ func (h *Handler) management(c *gin.Context) {
 }
 
 func (h *Handler) neighbor(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in NeighborInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -230,13 +222,9 @@ func (h *Handler) clients(c *gin.Context) {
 }
 
 func (h *Handler) collections(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var f CollectionFilter
-	if err := httpx.BindQuery(c, &f); err != nil {
+	id, err := httpx.BindIDQuery(c, "id", &f)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -245,13 +233,9 @@ func (h *Handler) collections(c *gin.Context) {
 }
 
 func (h *Handler) collect(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in CollectInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

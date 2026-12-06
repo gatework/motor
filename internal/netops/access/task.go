@@ -31,11 +31,7 @@ func (s *Sweeper) Register(mux *asynq.ServeMux) {
 
 // Schedule returns the periodic entry that runs the sweep every minute.
 func (s *Sweeper) Schedule() *asynq.PeriodicTaskConfig {
-	return &asynq.PeriodicTaskConfig{
-		Cronspec: "@every 1m",
-		Task:     asynq.NewTask(TypeSweep, nil),
-		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(50 * time.Second)},
-	}
+	return task.Maintenance(TypeSweep, "1m", 50*time.Second)
 }
 
 func (s *Sweeper) handle(ctx context.Context, _ *asynq.Task) error {

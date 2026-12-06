@@ -44,19 +44,19 @@ func (h *Handler) onboard(c *gin.Context) {
 }
 
 func (h *Handler) ignoreAppliance(c *gin.Context) {
-	withBody(c, func(ctx context.Context, id int64, in versionBody) (ApplianceView, error) {
+	withBody(c, func(ctx context.Context, id int64, in httpx.Version) (ApplianceView, error) {
 		return h.svc.SetApplianceIgnored(ctx, id, in.Version, true)
 	})
 }
 
 func (h *Handler) restoreAppliance(c *gin.Context) {
-	withBody(c, func(ctx context.Context, id int64, in versionBody) (ApplianceView, error) {
+	withBody(c, func(ctx context.Context, id int64, in httpx.Version) (ApplianceView, error) {
 		return h.svc.SetApplianceIgnored(ctx, id, in.Version, false)
 	})
 }
 
 func (h *Handler) offboard(c *gin.Context) {
-	withBody(c, func(ctx context.Context, id int64, in versionBody) (any, error) {
+	withBody(c, func(ctx context.Context, id int64, in httpx.Version) (any, error) {
 		return nil, h.svc.Offboard(ctx, id, in.Version)
 	})
 }

@@ -15,18 +15,14 @@ import (
 )
 
 func (n *Module) prepareFirewallChange(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in struct {
 		Version    int64  `json:"version" binding:"required,gt=0"`
 		InstanceID int64  `json:"instanceId" binding:"required,gt=0"`
 		RequestKey string `json:"requestKey" binding:"required,uuid"`
 		Title      string `json:"title" binding:"required,max=200"`
 	}
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -43,7 +39,10 @@ func (n *Module) prepareFirewallChange(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	result, err := n.deployments.CreateManaged(ctx, actor, in.RequestKey, in.Title, deploy.ManagedPlan{Kind: "firewall-policy", DeviceID: change.DeviceID, Profile: profile, SourceID: id, SourceVersion: in.Version, Commands: change.Commands, Parameters: params})
+	result, err := n.deployments.CreateManaged(ctx, actor, in.RequestKey, in.Title, deploy.ManagedPlan{
+		Kind: deploy.ManagedFirewallPolicy, DeviceID: change.DeviceID, Profile: profile,
+		SourceID: id, SourceVersion: in.Version, Commands: change.Commands, Parameters: params,
+	})
 	httpx.Respond(c, result, err)
 }
 

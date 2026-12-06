@@ -30,16 +30,13 @@ import (
 
 // Module holds the network domains' services and handlers.
 type Module struct {
-	guard         *authz.Guard
-	wirelessSvc   *wireless.Service
-	runKinds      map[string]runKind
-	deployEnabled bool
-	db            *gorm.DB
-	devices       *device.Service
-	syncer        *device.Syncer
-	connections   *access.Connections
-	leases        *access.Leases
-	sweeper       *access.Sweeper
+	guard       *authz.Guard
+	wirelessSvc *wireless.Service
+	runKinds    map[string]runKind
+	db          *gorm.DB
+	syncer      *device.Syncer
+	connections *access.Connections
+	sweeper     *access.Sweeper
 
 	diagnostics *diagnostic.Service
 	deployments *deploy.Service
@@ -71,48 +68,52 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	if err != nil {
 		return nil, err
 	}
-	n := &Module{guard: guard, db: db, deployEnabled: cfg.Deploy.Enabled}
-	n.devices = device.NewService(db)
+	n := &Module{guard: guard, db: db}
+	devices := device.NewService(db)
 	n.syncer = device.NewSyncer(db, tasks, source, log)
-	n.connections = access.NewConnections(db, n.devices, deviceAccess(cfg.Device))
-	n.leases = access.NewLeases(db)
-	n.sweeper = access.NewSweeper(n.leases, log)
+	n.connections = access.NewConnections(db, devices, deviceAccess(cfg.Device))
+	leases := access.NewLeases(db)
+	n.sweeper = access.NewSweeper(leases, log)
+	inspector := asynq.NewInspectorFromRedisClient(rdb)
 
 	n.diagnostics = diagnostic.NewService(db, redis_rate.NewLimiter(rdb), diagnostic.Config{
 		Name: cfg.Diagnostic.Name, PublicHost: cfg.Diagnostic.PublicHost,
 		ServerPorts: cfg.Diagnostic.ServerPorts, MaxConcurrent: cfg.Diagnostic.MaxConcurrent,
 		RateLimit: cfg.Diagnostic.RateLimit, RateWindow: cfg.Diagnostic.RateWindow,
 	}, log)
-	deployments := deploy.NewService(db, tasks, asynq.NewInspectorFromRedisClient(rdb), n.connections, deploy.Config{
+	deployments := deploy.NewService(db, tasks, inspector, n.connections, deploy.Config{
 		Enabled: cfg.Deploy.Enabled, TargetTimeout: cfg.Deploy.TargetTimeout,
 		MaxTargets: cfg.Deploy.MaxTargets, MaxScriptBytes: cfg.Deploy.MaxScriptBytes,
 	})
 	n.deployments = deployments
 
 	w := cfg.Wireless
-	wsvc := wireless.NewService(db, tasks, n.devices, n.connections, wireless.Config{
+	wsvc := wireless.NewService(db, tasks, devices, n.connections, wireless.Config{
 		CollectTimeout: w.CollectTimeout, CommandTimeout: w.CommandTimeout, MaxOutputBytes: w.MaxOutputBytes,
 		Interval: w.Interval, StaleAfter: w.StaleAfter, APUsername: w.APUsername, APPassword: w.APPassword,
 	})
 	n.wirelessSvc = wsvc
-	n.deployer = deploy.NewRunner(deployments, n.leases, deploy.ConnectorDialer(), log, map[string]deploy.CheckOperation{"firewall-policy": n.checkFirewall, "wireless-client": checkWirelessAction(wsvc, guard)})
-	n.wireless = wireless.NewRunner(wsvc, n.connections, n.leases, wireless.ConnectorDialer(), log)
+	n.deployer = deploy.NewRunner(deployments, leases, deploy.ConnectorDialer(), log, map[deploy.ManagedKind]deploy.CheckOperation{
+		deploy.ManagedFirewallPolicy: n.checkFirewall,
+		deploy.ManagedWirelessClient: checkWirelessAction(wsvc, guard),
+	})
+	n.wireless = wireless.NewRunner(wsvc, n.connections, leases, wireless.ConnectorDialer(), log)
 	n.wirelessHandler = wireless.NewHandler(wsvc)
 
 	fc := cfg.Fabric
-	fabrics := fabric.NewService(db, tasks, asynq.NewInspectorFromRedisClient(rdb), n.devices, n.connections, fabric.Config{
+	fabrics := fabric.NewService(db, tasks, inspector, devices, n.connections, fabric.Config{
 		ChangesEnabled: fc.ChangesEnabled, CollectParallel: fc.CollectParallel,
 		DeviceTimeout: fc.DeviceTimeout, MaxChangeTargets: fc.MaxChangeTargets,
 	})
-	n.fabric = fabric.NewRunner(fabrics, n.leases, fabric.ConnectorDialer(), log)
+	n.fabric = fabric.NewRunner(fabrics, leases, fabric.ConnectorDialer(), log)
 	n.fabricHandler = fabric.NewHandler(fabrics)
 
 	fw := cfg.Firewall
-	firewalls := firewall.NewService(db, tasks, asynq.NewInspectorFromRedisClient(rdb), n.devices, n.connections, firewall.Config{
+	firewalls := firewall.NewService(db, tasks, inspector, devices, n.connections, firewall.Config{
 		SnapshotDir: fw.SnapshotDir, MaxConfigBytes: fw.MaxConfigBytes, MaxRequestRows: fw.MaxRequestRows,
 		MaxCollectionTargets: fw.MaxCollectionTargets, CollectTimeout: fw.CollectTimeout, AnalysisTimeout: fw.AnalysisTimeout,
 	})
-	if n.firewall, err = firewall.NewRunner(firewalls, n.connections, n.leases, firewall.ConnectorDialer(), log); err != nil {
+	if n.firewall, err = firewall.NewRunner(firewalls, n.connections, leases, firewall.ConnectorDialer(), log); err != nil {
 		return nil, fmt.Errorf("netops: %w", err)
 	}
 	n.firewallHandler = firewall.NewHandler(firewalls)
@@ -128,11 +129,11 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 		"firewall.draft":      {firewall.PermDesign, firewall.PermDesign, firewalls.CancelDraft},
 	}
 
-	n.deviceHandler = device.NewHandler(n.devices, device.NewGroups(db), n.syncer)
+	n.deviceHandler = device.NewHandler(devices, device.NewGroups(db), n.syncer)
 	n.diagnosticHandler = diagnostic.NewHandler(n.diagnostics)
 	n.deployHandler = deploy.NewHandler(deployments)
 	n.circuitHandler = circuit.NewHandler(circuit.NewService(db, metrics))
-	n.accessHandler = access.NewHandler(n.connections, n.leases)
+	n.accessHandler = access.NewHandler(n.connections, leases)
 	return n, nil
 }
 
@@ -165,11 +166,12 @@ func deviceAccess(c config.Device) access.Config {
 }
 
 // RegisterRoutes mounts authenticated network resources.
-func (n *Module) RegisterRoutes(r gin.IRoutes, guard *authz.Guard) {
-	n.registerRuns(r, guard)
+func (n *Module) RegisterRoutes(r gin.IRoutes) {
+	guard := n.guard
+	n.registerRuns(r)
 	registerWirelessActions(r, guard, n.wirelessSvc, n.deployments)
 	r.POST("/firewalls/drafts/:id/deployments", guard.Require(firewall.PermDesign), guard.Require(deploy.PermCreate), n.prepareFirewallChange)
-	r.GET("/devices/:id/capabilities", guard.Require(device.PermQuery), n.capabilities(guard))
+	r.GET("/devices/:id/capabilities", guard.Require(device.PermQuery), n.capabilities)
 	r.POST("/configurations/compare", guard.Require(device.PermQuery), compareConfigurations)
 	n.deviceHandler.Register(r, guard)
 	n.accessHandler.Register(r, guard)

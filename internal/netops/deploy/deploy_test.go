@@ -115,7 +115,7 @@ func (f fixture) run(t *testing.T, tg deploy.Target, s session, dialErr error) (
 		}
 		return s, nil
 	}
-	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler))
+	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler), nil)
 	if err := r.RunTarget(t.Context(), tg.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestRunner_CancelDuringDial(t *testing.T) {
 		}
 		return session{executed: &executed, closed: &closed}, nil
 	}
-	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler))
+	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler), nil)
 	if err := r.RunTarget(t.Context(), tg.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestRunner_UnrecordedTerminalOutcomeQuarantines(t *testing.T) {
 	r := deploy.NewRunner(f.svc, f.leases, func(context.Context, access.Target) (deploy.Session, error) {
 		writes++
 		return session{result: result}, nil
-	}, slog.New(slog.DiscardHandler))
+	}, slog.New(slog.DiscardHandler), nil)
 	if err := r.RunTarget(t.Context(), tg.ID); err == nil {
 		t.Fatal("terminal commit failure was not reported")
 	}
@@ -309,7 +309,7 @@ func TestRunner_LostLeaseDuringDial(t *testing.T) {
 		}
 		return session{executed: &executed, closed: &closed}, nil
 	}
-	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler))
+	r := deploy.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler), nil)
 	if err := r.RunTarget(t.Context(), tg.ID); err != nil {
 		t.Fatal(err)
 	}

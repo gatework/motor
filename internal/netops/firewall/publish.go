@@ -13,6 +13,7 @@ import (
 	"github.com/gatework/motor/internal/platform/database"
 
 	fm "github.com/gatework/firemon"
+	"github.com/gatework/netops/evidence"
 )
 
 const insertBatch = 1000
@@ -44,7 +45,7 @@ func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("firewall: archive snapshot: %w", err)
 	}
-	complete := p.complete && structurallyComplete(fw.Config())
+	complete := p.complete && proj.complete
 
 	var id int64
 	err = r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -91,11 +92,10 @@ func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 }
 
 func insertSnapshot(tx *gorm.DB, p publication, fw *fm.Firewall, revision string, proj projection, complete bool) (int64, error) {
-	cfg := fw.Config()
 	snap := Snapshot{
 		InstanceID: p.inst.ID, Revision: revision, Origin: p.origin, Vendor: p.inst.Vendor, Context: p.inst.Context,
-		Software: cfg.Version, ParserVersion: parserVersion(), SemanticDigest: fw.Fingerprint(),
-		SourceDigest: digest([]byte(p.text)), SourceBytes: len(p.text), Complete: complete,
+		Software: proj.software, ParserVersion: parserVersion(), SemanticDigest: fw.Fingerprint(),
+		SourceDigest: string(evidence.DigestString(p.text)), SourceBytes: len(p.text), Complete: complete,
 		DiagnosticCount: proj.diagnosticCount, Diagnostics: mustJSON(nonNilSlice(proj.diagnostics)),
 		ObjectCounts: mustJSON(proj.counts), Networks: proj.networks, ZoneNetworks: mustJSON(proj.zoneNetworks),
 		CapturedAt: p.capturedAt,

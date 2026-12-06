@@ -1,6 +1,7 @@
 package diagnostic
 
 import (
+	"cmp"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -92,8 +93,8 @@ func build(r Request, serverPort int) (command, error) {
 		c.args = args("--no-color", "--no-rdns", "--max-hops", "20", "--queries", "1",
 			"--timeout", "1000", "--data-provider", "disable-geoip", r.Target)
 	case "iperf3":
-		c.port = cmpOr(r.Port, 5201)
-		duration := cmpOr(r.Duration, 10)
+		c.port = cmp.Or(r.Port, 5201)
+		duration := cmp.Or(r.Duration, 10)
 		c.args = args("-c", r.Target, "-p", strconv.Itoa(c.port), "-t", strconv.Itoa(duration),
 			"-i", "1", "--connect-timeout", "5000", "--forceflush")
 		if r.Reverse {
@@ -123,11 +124,4 @@ func validTarget(target, family string) bool {
 	}
 	// A name of only digits would be an IPv4 address the parser rejected.
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
-}
-
-func cmpOr(v, fallback int) int {
-	if v == 0 {
-		return fallback
-	}
-	return v
 }

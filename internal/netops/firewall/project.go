@@ -61,6 +61,8 @@ type Diagnostic struct {
 
 // projection is a parsed graph flattened into rows.
 type projection struct {
+	software        string
+	complete        bool
 	objects         []Object
 	refs            []pendingRef
 	counts          map[Kind]int
@@ -73,7 +75,7 @@ type projection struct {
 // project flattens the compiled vendor model into the snapshot catalogue.
 func project(fw *fm.Firewall) (projection, error) {
 	cfg := fw.Config()
-	p := projection{counts: map[Kind]int{}}
+	p := projection{software: cfg.Version, complete: structurallyComplete(cfg), counts: map[Kind]int{}}
 	var encodeErr error
 	add := func(kind Kind, id, name, scope, summary string, disabled bool, record any) {
 		if encodeErr != nil {

@@ -1,6 +1,8 @@
 package page_test
 
 import (
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/gatework/motor/internal/platform/page"
@@ -34,5 +36,18 @@ func TestNew_NilListEncodesEmpty(t *testing.T) {
 	r := page.New[int](nil, 0, page.Query{PageIndex: 1, PageSize: 20})
 	if r.List == nil {
 		t.Fatal("New() kept a nil list")
+	}
+}
+
+func TestSlice(t *testing.T) {
+	t.Parallel()
+	list := []int{1, 2, 3}
+	last := page.Slice(list, page.Query{PageIndex: 2, PageSize: 2})
+	if last.Count != 3 || last.PageIndex != 2 || last.PageSize != 2 || !slices.Equal(last.List, []int{3}) {
+		t.Fatalf("last page = %+v", last)
+	}
+	outside := page.Slice(list, page.Query{PageIndex: math.MaxInt, PageSize: 2})
+	if outside.Count != 3 || outside.List == nil || len(outside.List) != 0 {
+		t.Fatalf("out-of-range page = %+v", outside)
 	}
 }

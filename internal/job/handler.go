@@ -87,13 +87,9 @@ func (h *Handler) create(c *gin.Context) {
 }
 
 func (h *Handler) update(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in Input
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -132,13 +128,9 @@ func (h *Handler) remove(c *gin.Context) {
 }
 
 func (h *Handler) runs(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var q page.Query
-	if err := httpx.BindQuery(c, &q); err != nil {
+	id, err := httpx.BindIDQuery(c, "id", &q)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
