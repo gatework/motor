@@ -17,7 +17,7 @@ import (
 
 const insertBatch = 1000
 
-func parserVersion() string { return fmt.Sprintf("firemon/v0.5.0-model%d", fm.ModelVersion) }
+func parserVersion() string { return fmt.Sprintf("firemon/v0.23.0-model%d", fm.ModelVersion) }
 
 // publication is a configuration to turn into a snapshot.
 type publication struct {

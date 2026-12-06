@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
+### Changed
+
+- Update direct and indirect Go dependencies, including Fabric, Firemon,
+  NetOps, Wireless, Net Connector, and Expect.
+- Use Firemon's current inventory roles and NAT model for firewall analysis and
+  object browsing. Re-import or collect older firewall snapshots before using
+  them for analysis, change design, or lifecycle review.
+- Verify H3C wireless blacklist readbacks using the complete controller reply.
+
 ## [0.1.0] - 2026-12-01
 
 ### Changed
@@ -51,5 +62,6 @@ All notable changes to this project are documented here. The format follows
 - Target receipts and device quarantine releases record which operation was
   verified. Partial wireless and fabric observations retain their coverage.
 
-[Unreleased]: https://github.com/gatework/motor/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/gatework/motor/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/gatework/motor/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gatework/motor/releases/tag/v0.1.0

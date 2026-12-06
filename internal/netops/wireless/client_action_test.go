@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/net-connector/terminal"
 	"github.com/gatework/wireless/action"
 )
 
@@ -45,15 +46,16 @@ func TestRestoreReviewedClient(t *testing.T) {
 		t.Fatalf("restoration plan = %+v", p)
 	}
 	const header = "MAC address      Duration\n"
-	body := header + "0200-5e10-0001  permanent\n"
-	read := func(_ context.Context, cmd string) (string, error) {
+	const prompt = "<AC>"
+	body := header + "0200-5e10-0001  permanent\n" + prompt
+	read := func(_ context.Context, cmd string) (terminal.Response, error) {
 		if cmd == "display version" || cmd == "display device manuinfo" {
-			return f.outputs[cmd], nil
+			return terminal.Response{Body: []string{f.outputs[cmd]}, Prompt: prompt, Verdict: terminal.Accepted}, nil
 		}
 		if cmd != p.Readback {
 			t.Fatalf("read %q", cmd)
 		}
-		return body, nil
+		return terminal.Response{Raw: body, Prompt: prompt, Verdict: terminal.Accepted}, nil
 	}
 	done, verify, err := p.CheckBefore(t.Context(), read)
 	if err != nil || done || verify == nil {
@@ -62,11 +64,15 @@ func TestRestoreReviewedClient(t *testing.T) {
 	if err := verify(t.Context()); err == nil {
 		t.Fatal("still-listed station verified")
 	}
-	body = "unexpected reply"
+	body = "unexpected reply\n" + prompt
 	if err := verify(t.Context()); err == nil {
 		t.Fatal("unrecognized reply verified")
 	}
 	body = header
+	if err := verify(t.Context()); err == nil {
+		t.Fatal("table without closing prompt verified")
+	}
+	body += prompt
 	if err := verify(t.Context()); err != nil {
 		t.Fatal(err)
 	}

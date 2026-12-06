@@ -107,10 +107,10 @@ func project(fw *fm.Firewall) (projection, error) {
 	for i, v := range cfg.PolicyBindings {
 		add(KindRuleBinding, strconv.Itoa(i+1), v.Policy, v.Zone, v.Interface, false, v)
 	}
-	for _, v := range cfg.DynamicNATs {
+	for _, v := range cfg.NATRules {
 		add(KindDynamicNAT, v.ID, v.Name, v.VirtualRouter, v.Description, v.Disabled, v)
 	}
-	for _, v := range cfg.StaticNATs {
+	for _, v := range cfg.StaticMappings {
 		add(KindStaticNAT, v.ID, v.Name, v.VirtualRouter, v.Mapped.String(), v.Disabled, v)
 	}
 	for _, v := range cfg.PolicyRoutes {

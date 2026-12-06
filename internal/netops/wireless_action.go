@@ -85,7 +85,7 @@ func checkWirelessAction(svc *wireless.Service, guard *authz.Guard) deploy.Check
 		if !p.Matches(subject) || p.ObservedAt.UnixMicro() != plan.SourceVersion || p.ControllerID != plan.DeviceID || p.Profile != plan.Profile || !slices.Equal(p.Commands, plan.Commands) {
 			return deploy.CheckedOperation{}, wireless.ErrActionStale
 		}
-		done, verify, err := p.CheckBefore(ctx, session.ReadCommand)
+		done, verify, err := p.CheckBefore(ctx, session.ReadResponse)
 		if err != nil {
 			return deploy.CheckedOperation{}, err
 		}
