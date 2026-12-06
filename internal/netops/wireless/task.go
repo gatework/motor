@@ -75,17 +75,9 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 // Schedule returns the periodic entries: recovery always, and periodic
 // collection when Config.Interval is set.
 func (r *Runner) Schedule() []*asynq.PeriodicTaskConfig {
-	out := []*asynq.PeriodicTaskConfig{{
-		Cronspec: "@every 5m",
-		Task:     asynq.NewTask(TypeRecover, nil),
-		Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(4 * time.Minute)},
-	}}
+	out := []*asynq.PeriodicTaskConfig{task.Maintenance(TypeRecover, "5m", 4*time.Minute)}
 	if iv := r.svc.cfg.Interval; iv > 0 {
-		out = append(out, &asynq.PeriodicTaskConfig{
-			Cronspec: "@every " + iv.String(),
-			Task:     asynq.NewTask(TypeSchedule, nil),
-			Opts:     []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(min(iv, time.Hour) / 2)},
-		})
+		out = append(out, task.Maintenance(TypeSchedule, iv.String(), min(iv, time.Hour)/2))
 	}
 	return out
 }

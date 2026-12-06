@@ -13,7 +13,7 @@ internal/config         configuration struct, defaults, validation
 internal/platform/...   infrastructure shared by every domain (never imports a domain)
 internal/{iam,system,job}  application domains
 internal/netops         assembles authenticated routes, tasks, schedules and permissions
-internal/netops/<domain>  device, access, circuit, diagnostic, deploy, firewall, fabric, wireless
+internal/netops/<domain>  device, access, circuit, diagnostic, deploy, firemon, fabric, wireless
 migrations              goose SQL migrations, embedded into the binary
 ```
 
@@ -124,7 +124,7 @@ enforces that `platform` never imports a domain and that nothing imports `cli`.
 - Cancellation sets the row to `cancelling` and calls
   `Inspector.CancelProcessing`; handlers honour `ctx.Done()`.
 - Queues: `critical` (deploy), `default` (collection, sync, import),
-  `analysis` (firewall analysis and design), `low` (sweeps, housekeeping).
+  `analysis` (Firemon analysis and design), `low` (sweeps, housekeeping).
 - Periodic work is declared through the asynq scheduler in the worker role,
   never with `time.Ticker` loops in the API process.
 - One documented exception: diagnostics (`internal/netops/diagnostic`) run as

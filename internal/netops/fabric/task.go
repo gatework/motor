@@ -2,6 +2,7 @@ package fabric
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -62,10 +63,9 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 // Schedule returns the periodic entries: the collection schedule and
 // recovery, each every minute.
 func (r *Runner) Schedule() []*asynq.PeriodicTaskConfig {
-	opts := []asynq.Option{asynq.Queue(task.QueueLow), asynq.MaxRetry(0), asynq.Unique(50 * time.Second)}
 	return []*asynq.PeriodicTaskConfig{
-		{Cronspec: "@every 1m", Task: asynq.NewTask(TypeSchedule, nil), Opts: opts},
-		{Cronspec: "@every 1m", Task: asynq.NewTask(TypeRecover, nil), Opts: opts},
+		task.Maintenance(TypeSchedule, "1m", 50*time.Second),
+		task.Maintenance(TypeRecover, "1m", 50*time.Second),
 	}
 }
 
@@ -73,10 +73,21 @@ type idPayload struct {
 	ID int64 `json:"id"`
 }
 
+func (s *Service) enqueue(ctx context.Context, typ string, id int64, opts ...asynq.Option) error {
+	b, err := json.Marshal(idPayload{ID: id})
+	if err != nil {
+		return fmt.Errorf("fabric: encode task %q: %w", typ, err)
+	}
+	if _, err := s.tasks.EnqueueContext(ctx, asynq.NewTask(typ, b), opts...); err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		return fmt.Errorf("fabric: enqueue task %q for row %d: %w", typ, id, err)
+	}
+	return nil
+}
+
 // schedule applies the membership rules, then queues a collection for
 // every enabled fabric whose configuration or runtime evidence is due.
 func (r *Runner) schedule(ctx context.Context, _ *asynq.Task) error {
-	if _, err := r.svc.ApplyRules(ctx); err != nil {
+	if err := r.svc.ApplyRules(ctx); err != nil {
 		return err
 	}
 	var fabrics []Fabric

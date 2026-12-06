@@ -55,13 +55,9 @@ func (h *Handler) connection(c *gin.Context) {
 }
 
 func (h *Handler) setConnection(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in ConnectionInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -79,13 +75,9 @@ func (h *Handler) list(c *gin.Context) {
 }
 
 func (h *Handler) release(c *gin.Context) {
-	id, err := httpx.ParamID(c, "deviceId")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in ReleaseInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "deviceId", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -94,13 +86,9 @@ func (h *Handler) release(c *gin.Context) {
 }
 
 func (h *Handler) deviceLease(c *gin.Context) {
-	id, err := httpx.ParamID(c, "deviceId")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var query page.Query
-	if err := httpx.BindQuery(c, &query); err != nil {
+	id, err := httpx.BindIDQuery(c, "deviceId", &query)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

@@ -132,15 +132,8 @@ func (s *Connections) Profiles() []string { return s.profiles.Names() }
 
 // Effective returns the connection a device would use now.
 func (s *Connections) Effective(ctx context.Context, deviceID int64) (Connection, error) {
-	d, err := s.devices.Get(ctx, deviceID)
-	if err != nil {
-		return Connection{}, fmt.Errorf("access: %w", err)
-	}
-	setting, err := s.setting(ctx, deviceID)
-	if err != nil {
-		return Connection{}, err
-	}
-	return s.effective(d, setting), nil
+	_, c, err := s.loadEffective(ctx, deviceID)
+	return c, err
 }
 
 // ForDevices evaluates readiness for an inventory page with one settings query.
@@ -202,15 +195,10 @@ func (s *Connections) Set(ctx context.Context, actor, deviceID int64, in Connect
 // Resolve returns a ready target for a session in mode, or ErrNotReady
 // with the reason.
 func (s *Connections) Resolve(ctx context.Context, deviceID int64, mode Mode) (Target, error) {
-	d, err := s.devices.Get(ctx, deviceID)
-	if err != nil {
-		return Target{}, fmt.Errorf("access: %w", err)
-	}
-	setting, err := s.setting(ctx, deviceID)
+	d, c, err := s.loadEffective(ctx, deviceID)
 	if err != nil {
 		return Target{}, err
 	}
-	c := s.effective(d, setting)
 	ready, reason := c.ReadReady, c.Reason
 	if mode == ModeWrite {
 		ready, reason = c.WriteReady, c.WriteReason
@@ -228,6 +216,18 @@ func (s *Connections) Resolve(ctx context.Context, deviceID int64, mode Mode) (T
 			LoginTimeout: s.cfg.LoginTimeout, CommandTimeout: s.cfg.CommandTimeout,
 		},
 	}, nil
+}
+
+func (s *Connections) loadEffective(ctx context.Context, deviceID int64) (device.Device, Connection, error) {
+	d, err := s.devices.Get(ctx, deviceID)
+	if err != nil {
+		return device.Device{}, Connection{}, fmt.Errorf("access: %w", err)
+	}
+	setting, err := s.setting(ctx, deviceID)
+	if err != nil {
+		return device.Device{}, Connection{}, err
+	}
+	return d, s.effective(d, setting), nil
 }
 
 func (s *Connections) setting(ctx context.Context, deviceID int64) (*ConnectionSetting, error) {

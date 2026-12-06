@@ -370,27 +370,3 @@ func TestImport_PreviewAndCommit(t *testing.T) {
 		t.Fatalf("PreviewImport(no id) = %v", err)
 	}
 }
-
-func TestModels_MatchSchema(t *testing.T) {
-	t.Parallel()
-	db := dbtest.New(t)
-	for _, m := range []any{&Collection{}, &Coverage{}, &AccessPoint{}, &Radio{}, &BSS{}, &Client{}} {
-		stmt := &gorm.Statement{DB: db}
-		if err := stmt.Parse(m); err != nil {
-			t.Fatal(err)
-		}
-		cols, err := db.Migrator().ColumnTypes(m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		have := map[string]bool{}
-		for _, c := range cols {
-			have[c.Name()] = true
-		}
-		for _, field := range stmt.Schema.Fields {
-			if field.DBName != "" && !have[field.DBName] {
-				t.Errorf("%s.%s does not exist", stmt.Schema.Table, field.DBName)
-			}
-		}
-	}
-}

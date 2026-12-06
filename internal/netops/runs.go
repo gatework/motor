@@ -10,7 +10,6 @@ import (
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/auth"
-	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/httpx"
 	"github.com/gatework/motor/internal/platform/page"
@@ -26,40 +25,38 @@ type runSummary struct {
 }
 
 // listRuns shows the authenticated operator's own work across domains.
-func (n *Module) listRuns(guard *authz.Guard) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		var q struct {
-			page.Query
-			Kind   string `form:"kind"`
-			Status string `form:"status"`
-		}
-		if err := httpx.BindQuery(c, &q); err != nil {
+func (n *Module) listRuns(c *gin.Context) {
+	var q struct {
+		page.Query
+		Kind   string `form:"kind"`
+		Status string `form:"status"`
+	}
+	if err := httpx.BindQuery(c, &q); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	actor := auth.Actor(c)
+	ctx := c.Request.Context()
+	var kinds []string
+	for kind, definition := range n.runKinds {
+		allowed, err := n.guard.Allowed(ctx, actor, definition.read)
+		if err != nil {
 			httpx.Fail(c, err)
 			return
 		}
-		actor := auth.Actor(c)
-		ctx := c.Request.Context()
-		var kinds []string
-		for kind, definition := range n.runKinds {
-			allowed, err := guard.Allowed(ctx, actor, definition.read)
-			if err != nil {
-				httpx.Fail(c, err)
-				return
-			}
-			if allowed {
-				kinds = append(kinds, kind)
-			}
+		if allowed {
+			kinds = append(kinds, kind)
 		}
-		db := n.db.WithContext(ctx).Table("netops_runs").Where("actor_id = ? AND kind IN ?", actor, kinds)
-		if q.Kind != "" {
-			db = db.Where("kind = ?", q.Kind)
-		}
-		if q.Status != "" {
-			db = db.Where("status = ?", q.Status)
-		}
-		result, err := database.Paginate[runSummary](db.Order("created_at DESC, kind, id DESC"), q.Query)
-		httpx.Respond(c, result, err)
 	}
+	db := n.db.WithContext(ctx).Table("netops_runs").Where("actor_id = ? AND kind IN ?", actor, kinds)
+	if q.Kind != "" {
+		db = db.Where("kind = ?", q.Kind)
+	}
+	if q.Status != "" {
+		db = db.Where("status = ?", q.Status)
+	}
+	result, err := database.Paginate[runSummary](db.Order("created_at DESC, kind, id DESC"), q.Query)
+	httpx.Respond(c, result, err)
 }
 
 type runKind struct {
@@ -74,8 +71,9 @@ type runEvent struct {
 	RecordedAt time.Time `json:"recordedAt"`
 }
 
-func (n *Module) registerRuns(r gin.IRoutes, guard *authz.Guard) {
-	r.GET("/runs", guard.Require("network:run:list"), n.listRuns(guard))
+func (n *Module) registerRuns(r gin.IRoutes) {
+	guard := n.guard
+	r.GET("/runs", guard.Require("network:run:list"), n.listRuns)
 	for kind, definition := range n.runKinds {
 		path := "/runs/" + kind + "/:id"
 		r.GET(path, guard.Require(definition.read), n.runHandler(kind, nil))

@@ -19,7 +19,6 @@ import (
 	"github.com/gatework/fabric/vendors/nxos"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/platform/database"
@@ -138,7 +137,7 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) (outcome, string) {
 	if target := plan.Target(); target.ID != bound.ID || target.Mgmt != bound.Mgmt || target.Platform != bound.Platform {
 		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, ""
 	}
-	holder := "fabric.change-target:" + strconv.FormatInt(tg.ID, 10)
+	holder := changeTargetHolder(tg.ID)
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+5*time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
 			return outcome{status: ChangeTargetFailed, code: "device_quarantined"}, ""
@@ -183,7 +182,7 @@ func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, pla
 		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, false
 	}
 	db := r.svc.db.WithContext(ctx)
-	held := db.Model(&access.Lease{}).Select("device_id").Where("holder = ? AND state = ? AND expires_at > ?", "fabric.change-target:"+strconv.FormatInt(tg.ID, 10), access.LeaseHeld, r.svc.now())
+	held := db.Model(&access.Lease{}).Select("device_id").Where("holder = ? AND state = ? AND expires_at > ?", changeTargetHolder(tg.ID), access.LeaseHeld, r.svc.now())
 	if !r.svc.cfg.ChangesEnabled {
 		return outcome{status: ChangeTargetFailed, code: "changes_disabled"}, false
 	}
@@ -212,9 +211,9 @@ func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan
 	if err != nil {
 		return outcome{status: ChangeTargetUncertain, code: "script_invalid"}
 	}
-	res, runErr := c.Execute(ctx, script)
-	written, err := r.receipts(ctx, tg.ID, res)
-	if err != nil {
+	res, runErr := c.ExecuteScript(ctx, script)
+	written := res.MayHaveWritten()
+	if err := r.receipts(ctx, tg.ID, res); err != nil {
 		r.log.ErrorContext(ctx, "fabric change receipts not recorded", slog.Int64("target_id", tg.ID), slog.Any("error", err))
 		if written || runErr == nil {
 			return outcome{status: ChangeTargetUncertain, code: "receipts_not_recorded"}
@@ -228,39 +227,36 @@ func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan
 	case runErr == nil:
 		return outcome{status: ChangeTargetSucceeded}
 	case !written:
-		return outcome{status: ChangeTargetFailed, code: errorCode(runErr)}
+		return outcome{status: ChangeTargetFailed, code: access.WriteFailureCode(runErr)}
 	}
-	return outcome{status: ChangeTargetUncertain, code: errorCode(runErr)}
+	return outcome{status: ChangeTargetUncertain, code: access.WriteFailureCode(runErr)}
 }
 
-// receipts stores one receipt per attempted command and reports whether
-// any byte reached the device. It outlives the task context.
-func (r *Runner) receipts(ctx context.Context, targetID int64, res access.Result) (bool, error) {
+// receipts stores one receipt per attempted command even after cancellation.
+func (r *Runner) receipts(ctx context.Context, targetID int64, res access.Result) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	attempts := res.Attempts
 	rows := make([]Receipt, 0, len(attempts))
-	written := false
 	for i, a := range attempts {
 		out := a.Output
 		if len(out) > maxReceiptOutput {
 			out = strings.ToValidUTF8(out[:maxReceiptOutput], "")
 		}
-		written = written || a.Written > 0 || a.WriteUnconfirmed
 		rows = append(rows, Receipt{TargetID: targetID, Step: i + 1, Command: a.Command, Output: out,
 			Written: a.Written, WriteUnconfirmed: a.WriteUnconfirmed, Complete: a.Complete, CreatedAt: r.svc.now()})
 	}
 	if len(rows) == 0 {
-		return written, nil
+		return nil
 	}
 	stored := r.svc.db.WithContext(ctx).CreateInBatches(&rows, 500)
 	if stored.Error != nil {
-		return written, stored.Error
+		return stored.Error
 	}
 	if stored.RowsAffected != int64(len(rows)) {
-		return written, fmt.Errorf("fabric: stored %d of %d receipts", stored.RowsAffected, len(rows))
+		return fmt.Errorf("fabric: stored %d of %d receipts", stored.RowsAffected, len(rows))
 	}
-	return written, nil
+	return nil
 }
 
 // finishTarget commits the terminal row and the lease together. A lost
@@ -329,7 +325,7 @@ func (r *Runner) recoverChanges(ctx context.Context) error {
 		o := outcome{status: ChangeTargetFailed, code: "worker_lost"}
 		if tg.Attempted {
 			o.status = ChangeTargetUncertain
-			holder := "fabric.change-target:" + strconv.FormatInt(tg.ID, 10)
+			holder := changeTargetHolder(tg.ID)
 			if err := r.leases.Release(ctx, tg.DeviceID, holder, access.OutcomeUncertain, o.code); err != nil && !errors.Is(err, access.ErrLeaseLost) {
 				return fmt.Errorf("fabric: quarantine lost target %d: %w", tg.ID, err)
 			}
@@ -419,15 +415,4 @@ func readConfiguration(ctx context.Context, s Conversation) (*fabricdevice.Confi
 	return sw.Config, nil
 }
 
-func errorCode(err error) string {
-	if ce, ok := errors.AsType[*failure.Error](err); ok && ce.Code != "" {
-		return string(ce.Code)
-	}
-	if errors.Is(err, context.Canceled) {
-		return "cancelled"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return "timeout"
-	}
-	return "execution_failed"
-}
+func changeTargetHolder(id int64) string { return "fabric.change-target:" + strconv.FormatInt(id, 10) }

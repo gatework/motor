@@ -24,6 +24,16 @@ const (
 	QueueLow      = "low"
 )
 
+// Maintenance schedules a low-priority task with no retries.
+// The interval uses Go duration syntax.
+func Maintenance(typ, interval string, unique time.Duration) *asynq.PeriodicTaskConfig {
+	return &asynq.PeriodicTaskConfig{
+		Cronspec: "@every " + interval,
+		Task:     asynq.NewTask(typ, nil),
+		Opts:     []asynq.Option{asynq.Queue(QueueLow), asynq.MaxRetry(0), asynq.Unique(unique)},
+	}
+}
+
 // RedisOpt converts the Redis configuration for asynq.
 func RedisOpt(c config.Redis) asynq.RedisClientOpt {
 	return asynq.RedisClientOpt{Addr: c.Addr, Password: c.Password, DB: c.DB}

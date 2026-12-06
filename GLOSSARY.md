@@ -112,7 +112,11 @@ execution plan. Executed like a deployment: write intent, receipts, uncertain
 outcome quarantines the device; the first target that fails stops the rest.
 _Avoid_: delivery, work order
 
-## Firewall
+## Firemon
+
+**Firemon**:
+The network-operations module for firewall inventory, collection, policy analysis
+and design. Inventory uses the code `firemon` for the appliance's type and role.
 
 **Firewall appliance**:
 A physical inventory device discovered, managed, ignored or retired by an

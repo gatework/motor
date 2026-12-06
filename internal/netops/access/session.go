@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -168,6 +169,30 @@ type Result struct {
 	Accepted int
 }
 
+// MayHaveWritten reports whether any attempt wrote bytes or had an unconfirmed write.
+func (r Result) MayHaveWritten() bool {
+	for _, a := range r.Attempts {
+		if a.Written > 0 || a.WriteUnconfirmed {
+			return true
+		}
+	}
+	return false
+}
+
+// WriteFailureCode returns the code persisted when script execution fails.
+func WriteFailureCode(err error) string {
+	if e, ok := errors.AsType[*failure.Error](err); ok && e.Code != "" {
+		return string(e.Code)
+	}
+	if errors.Is(err, context.Canceled) {
+		return string(failure.CodeCancelled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return string(failure.CodeTimeout)
+	}
+	return "execution_failed"
+}
+
 // ExecuteScript sends commands sequentially on this exclusive session.
 func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, error) {
 	var res Result
@@ -201,12 +226,6 @@ func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, err
 		res.Accepted++
 	}
 	return res, nil
-}
-
-// ReadCommand returns a complete, accepted reply body for a domain readback.
-func (s *Session) ReadCommand(ctx context.Context, cmd string) (string, error) {
-	r, err := s.ReadResponse(ctx, cmd)
-	return r.Text(), err
 }
 
 // ReadResponse returns the accepted exchange with its observed closing prompt.

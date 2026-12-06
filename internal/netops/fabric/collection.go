@@ -57,15 +57,7 @@ func (s *Service) RequestCollection(ctx context.Context, actor, fabricID int64, 
 
 // Collections returns one page of a fabric's collections, newest first.
 func (s *Service) Collections(ctx context.Context, fabricID int64, q page.Query) (page.Result[Collection], error) {
-	if _, err := s.load(ctx, fabricID); err != nil {
-		return page.Result[Collection]{}, err
-	}
-	res, err := database.Paginate[Collection](s.db.WithContext(ctx).Model(&Collection{}).
-		Where("fabric_id = ?", fabricID).Order("id DESC"), q)
-	if err != nil {
-		return page.Result[Collection]{}, fmt.Errorf("fabric: collections: %w", err)
-	}
-	return res, nil
+	return listHistory[Collection](ctx, s, fabricID, q)
 }
 
 // Collection returns one collection with its devices.
@@ -128,17 +120,9 @@ func (s *Service) queueCollection(ctx context.Context, fabricID int64, mode Mode
 }
 
 func (s *Service) enqueueCollection(ctx context.Context, c Collection) error {
-	b, err := json.Marshal(idPayload{ID: c.ID})
-	if err != nil {
-		return fmt.Errorf("fabric: encode collection: %w", err)
-	}
-	_, err = s.tasks.EnqueueContext(ctx, asynq.NewTask(TypeCollect, b),
+	return s.enqueue(ctx, TypeCollect, c.ID,
 		asynq.Queue(task.QueueDefault), asynq.MaxRetry(2), asynq.TaskID(collectionTaskID(c.ID)),
 		asynq.Timeout(s.collectionBudget(c.TargetCount)))
-	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
-		return fmt.Errorf("fabric: enqueue collection %d: %w", c.ID, err)
-	}
-	return nil
 }
 
 // collectionBudget is how long a collection of n devices may run; the
@@ -326,7 +310,7 @@ func readDimension(ctx context.Context, c Conversation, sw *fabricdevice.Switch,
 	if err != nil {
 		return failedDimension(err)
 	}
-	raw, err := c.Read(ctx, command)
+	raw, err := c.Show(ctx, command)
 	if err != nil {
 		return failedDimension(err)
 	}

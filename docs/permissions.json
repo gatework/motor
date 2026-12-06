@@ -502,43 +502,43 @@
     "name": "变更执行"
   },
   {
-    "key": "network:firewall",
+    "key": "network:firemon",
     "parent": "network",
-    "name": "防火墙"
+    "name": "Firemon"
   },
   {
-    "key": "network:firewall:list",
-    "parent": "network:firewall",
+    "key": "network:firemon:list",
+    "parent": "network:firemon",
     "name": "查看"
   },
   {
-    "key": "network:firewall:query",
-    "parent": "network:firewall",
+    "key": "network:firemon:query",
+    "parent": "network:firemon",
     "name": "策略查询"
   },
   {
-    "key": "network:firewall:import",
-    "parent": "network:firewall",
+    "key": "network:firemon:import",
+    "parent": "network:firemon",
     "name": "导入配置"
   },
   {
-    "key": "network:firewall:edit",
-    "parent": "network:firewall",
+    "key": "network:firemon:edit",
+    "parent": "network:firemon",
     "name": "修改"
   },
   {
-    "key": "network:firewall:design",
-    "parent": "network:firewall",
+    "key": "network:firemon:design",
+    "parent": "network:firemon",
     "name": "策略设计"
   },
   {
-    "key": "network:firewall:collect",
-    "parent": "network:firewall",
+    "key": "network:firemon:collect",
+    "parent": "network:firemon",
     "name": "采集配置"
   },
   {
-    "key": "network:firewall:onboard",
-    "parent": "network:firewall",
+    "key": "network:firemon:onboard",
+    "parent": "network:firemon",
     "name": "纳管与主备"
   },
   {

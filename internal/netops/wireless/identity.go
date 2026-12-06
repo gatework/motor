@@ -2,11 +2,10 @@ package wireless
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 
 	"github.com/gatework/netops/capture"
+	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/facts"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -22,8 +21,7 @@ func serialDigest(serial string) string {
 	if strings.Trim(key, "0-:") == "" {
 		return ""
 	}
-	hash := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(hash[:])
+	return string(evidence.DigestString(key))
 }
 
 func capturedSerial(probe facts.Probe, data capture.Capture) string {

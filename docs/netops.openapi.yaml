@@ -71,7 +71,7 @@ paths:
       - name: kind
         in: path
         required: true
-        schema: {type: string, enum: [diagnostic, deployment, fabric.change, firewall.import, firewall.collection, firewall.analysis, firewall.draft]}
+        schema: {type: string, enum: [diagnostic, deployment, fabric.change, firemon.import, firemon.collection, firemon.analysis, firemon.draft]}
     post:
       operationId: cancelMyRun
       description: Uses the owning domain's read and cancel permissions. Already-sent device commands cannot be recalled.
@@ -131,10 +131,10 @@ paths:
         '200': {description: Durable release receipt with the occurrence, previous holder and cause, operator, reason and release time}
         '409': {description: The displayed occurrence is no longer the current quarantine}
         default: {$ref: '#/components/responses/Failure'}
-  /firewalls/appliances:
+  /firemon/appliances:
     get:
-      operationId: listFirewallAppliances
-      description: Requires network:firewall:list. Each row includes its physical identity, connection readiness and historical and live member instances.
+      operationId: listFiremonAppliances
+      description: Requires network:firemon:list. Each row includes its physical identity, connection readiness and historical and live member instances.
       parameters:
         - {name: pageIndex, in: query, schema: {type: integer, minimum: 1}}
         - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200}}
@@ -147,10 +147,10 @@ paths:
       responses:
         '200': {description: Page of appliances with readiness, role observations and instance evidence}
         default: {$ref: '#/components/responses/Failure'}
-  /firewalls/appliances/onboard:
+  /firemon/appliances/onboard:
     post:
-      operationId: onboardFirewallAppliances
-      description: Requires network:firewall:onboard. First capture is a separate authorized collection using the returned instance IDs.
+      operationId: onboardFiremonAppliances
+      description: Requires network:firemon:onboard. First capture is a separate authorized collection using the returned instance IDs.
       requestBody:
         required: true
         content:
@@ -175,12 +175,12 @@ paths:
       responses:
         '200': {description: Created clusters and member instance IDs}
         default: {$ref: '#/components/responses/Failure'}
-  /firewalls/clusters/{id}/switchover:
+  /firemon/clusters/{id}/switchover:
     parameters:
       - {$ref: '#/components/parameters/ID'}
     post:
-      operationId: confirmFirewallRepresentative
-      description: Requires network:firewall:onboard. Records an operator's selection at the cluster version. No commands are sent to a device.
+      operationId: confirmFiremonRepresentative
+      description: Requires network:firemon:onboard. Records an operator's selection at the cluster version. No commands are sent to a device.
       requestBody:
         required: true
         content:
@@ -378,7 +378,7 @@ components:
         reason: {type: string}
     RunKind:
       type: string
-      enum: [diagnostic,deployment,fabric.change,fabric.collection,wireless.collection,firewall.import,firewall.collection,firewall.analysis,firewall.draft]
+      enum: [diagnostic,deployment,fabric.change,fabric.collection,wireless.collection,firemon.import,firemon.collection,firemon.analysis,firemon.draft]
     Run:
       type: object
       required: [id,kind,status,createdAt,finishedAt]

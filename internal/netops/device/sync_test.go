@@ -57,7 +57,7 @@ func TestSyncer_KeepsManualFields(t *testing.T) {
 	// Pin the firewall's role by hand; the next sync must keep it.
 	fw := list.List[1]
 	if _, err := svc.Update(ctx, 1, fw.ID, device.Update{
-		Version: fw.Version, GroupSource: device.SourceAuto, Role: "edge", Type: "firewall",
+		Version: fw.Version, GroupSource: device.SourceAuto, Role: "edge", Type: "firemon",
 		ClassificationSource: device.SourceManual, Status: device.StatusActive,
 	}); err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestSyncer_KeepsManualFields(t *testing.T) {
 		t.Fatalf("after resync = role %s status %s, want manual role kept", got.Role, got.Status)
 	}
 	got, err = svc.Update(ctx, 1, fw.ID, device.Update{Version: got.Version, GroupSource: device.SourceAuto, ClassificationSource: device.SourceAuto, Status: device.StatusActive})
-	if err != nil || got.Role != "firewall" || got.Type != "firewall" {
+	if err != nil || got.Role != "firemon" || got.Type != "firemon" {
 		t.Fatalf("restore auto from serial = %+v, %v", got, err)
 	}
 	st, err := s.Status(ctx)

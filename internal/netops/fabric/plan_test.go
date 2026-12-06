@@ -79,8 +79,9 @@ func TestParseEndpoint(t *testing.T) {
 		want    endpointQuery
 		wantErr bool
 	}{
-		{"0050.56BF.12AB", endpointQuery{mac: "005056bf12ab"}, false},
-		{"00:50:56:bf:12:ab", endpointQuery{mac: "005056bf12ab"}, false},
+		{"0050.56BF.12AB", endpointQuery{mac: "0050.56bf.12ab"}, false},
+		{"00:50:56:bf:12:ab", endpointQuery{mac: "0050.56bf.12ab"}, false},
+		{"00-50-56-BF-12-AB", endpointQuery{mac: "0050.56bf.12ab"}, false},
 		{"10.1.2.3", endpointQuery{prefix: netip.MustParsePrefix("10.1.2.3/32")}, false},
 		{"10.1.2.9/24", endpointQuery{prefix: netip.MustParsePrefix("10.1.2.0/24")}, false},
 		{"0050.56bf", endpointQuery{}, true},

@@ -31,7 +31,6 @@ type App struct {
 	log      *slog.Logger
 	db       *gorm.DB
 	rdb      *redis.Client
-	tasks    *asynq.Client
 	migrator *database.Migrator
 	guard    *authz.Guard
 	issuer   *auth.Issuer
@@ -46,7 +45,6 @@ type App struct {
 	settings  *system.Settings
 	jobs      *job.Handler
 	jobRunner *job.Runner
-	builtins  job.Builtins
 
 	net *netops.Module
 }
@@ -68,7 +66,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *App, err 
 	if err = a.rdb.Ping(ctx).Err(); err != nil {
 		return nil, fmt.Errorf("app: redis ping: %w", err)
 	}
-	a.tasks = asynq.NewClientFromRedisClient(a.rdb)
+	tasks := asynq.NewClientFromRedisClient(a.rdb)
 	if a.migrator, err = database.NewMigrator(a.db, migrations.FS); err != nil {
 		return nil, err
 	}
@@ -79,23 +77,22 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *App, err 
 
 	a.audit = system.NewAudit(a.db, a.log)
 	a.settings = system.NewSettings(a.db)
-	a.builtins = job.NewBuiltins(auditPruneBuiltin(a.audit, a.settings))
+	builtins := job.NewBuiltins(auditPruneBuiltin(a.audit, a.settings))
 	if err = a.buildIAM(ctx); err != nil {
 		return nil, err
 	}
-	if a.net, err = netops.New(cfg, a.db, a.rdb, a.tasks, a.guard, a.log); err != nil {
+	if a.net, err = netops.New(cfg, a.db, a.rdb, tasks, a.guard, a.log); err != nil {
 		return nil, err
 	}
-	a.jobRunner = job.NewRunner(a.db, a.builtins, a.log)
-	a.jobs = job.NewHandler(job.NewService(a.db, a.tasks, a.builtins), a.jobRunner)
+	a.jobRunner = job.NewRunner(a.db, builtins, a.log)
+	a.jobs = job.NewHandler(job.NewService(a.db, tasks, builtins), a.jobRunner)
 	return a, nil
 }
 
 // Close releases every resource New opened, in reverse order.
 func (a *App) Close() error {
 	var errs []error
-	// a.tasks shares a.rdb; asynq refuses to close a shared connection, so
-	// closing a.rdb releases both.
+	// The asynq client and inspector borrow a.rdb.
 	if a.rdb != nil {
 		errs = append(errs, a.rdb.Close())
 	}

@@ -28,7 +28,7 @@
 | 无线 | 按控制器与观测时间定位终端，H3C 静态黑名单解封可提交独立审批 | 最近客户端观测不完整、连接版本或设备序列号变化时重新采集。断开与封禁进入人工审阅 | [观测与人工资料](../internal/netops/wireless/wireless_test.go)、[解封前后核验](../internal/netops/wireless/client_action_test.go) |
 | 线路 | 管理合同和 A/Z 端监控，分方向区分零流量与缺测，查看有效样本的带宽利用率 | 未绑定时补齐监控项。数据源失败、采样不足或过期时检查该方向，其余方向可继续判读 | [台账与四向流量](../internal/netops/circuit/circuit_test.go) |
 | Fabric | 从缺证 Leaf 定位采集目标，预览 VLAN/VNI、SVI 网关，经审批窗口顺序执行 | ACL 校验能力不足时不开放执行。任一已写目标不能持久化终态时停止整批，恢复后核验被隔离设备 | [预览和审批窗口](../internal/netops/fabric/fabric_test.go)、[持久化故障与恢复](../internal/netops/fabric/execute_test.go) |
-| 防火墙 | 山石与 Palo Alto 可由快照追到命中规则、草稿、审批及归档历史。HA 以人工确认的代表成员提供策略依据 | 角色冲突先核对主备；范围归属有争议先确认上下文；旧模型需重新采集或导入。命名上下文的命令作用域尚不能证明，保留只读查询 | [主备与证据](../internal/netops/firewall/appliance_test.go)、[策略流程](../internal/netops/firewall/firewall_test.go)、[带数据迁移](../internal/netops/firewall/migration_test.go) |
+| 防火墙 | 山石与 Palo Alto 可由快照追到命中规则、草稿、审批及归档历史。HA 以人工确认的代表成员提供策略依据 | 角色冲突先核对主备；范围归属有争议先确认上下文；旧模型需重新采集或导入。命名上下文的命令作用域尚不能证明，保留只读查询 | [主备与证据](../internal/netops/firemon/appliance_test.go)、[策略流程](../internal/netops/firemon/firemon_test.go)、[带数据迁移](../internal/netops/firemon/migration_test.go) |
 
 防火墙的发现、成员纳管、台账投影和策略上下文分别放在同一业务包的 `appliance.go`、`enrollment.go`、`inventory_view.go`、`context.go`。租约和隔离由 `access` 负责。部署和 Fabric 使用已有的 GORM 事务同时提交目标结果与租约处置。调用方可以从任务目标定位设备以及该次隔离记录。[业务术语](../GLOSSARY.md) · [接口和权限清单](capabilities.md) · [前端契约](frontend-contract.md)
 

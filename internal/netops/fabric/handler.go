@@ -99,12 +99,9 @@ func (h *Handler) create(c *gin.Context) {
 }
 
 func (h *Handler) update(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
 	var in Input
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -112,17 +109,10 @@ func (h *Handler) update(c *gin.Context) {
 	httpx.Respond(c, res, err)
 }
 
-type versionQuery struct {
-	Version int64 `form:"version" binding:"required,gt=0"`
-}
-
 func (h *Handler) remove(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
-	var q versionQuery
-	if err := httpx.BindQuery(c, &q); err != nil {
+	var q httpx.Version
+	id, err := httpx.BindIDQuery(c, "id", &q)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -165,12 +155,9 @@ func (h *Handler) members(c *gin.Context) {
 }
 
 func (h *Handler) setMember(c *gin.Context) {
-	id, ok := paramID(c, "deviceId")
-	if !ok {
-		return
-	}
 	var in MemberInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "deviceId", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -216,12 +203,9 @@ func (h *Handler) vpcGroups(c *gin.Context) {
 }
 
 func (h *Handler) findings(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
 	var f FindingFilter
-	if err := httpx.BindQuery(c, &f); err != nil {
+	id, err := httpx.BindIDQuery(c, "id", &f)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -248,12 +232,9 @@ func (h *Handler) collections(c *gin.Context) {
 }
 
 func (h *Handler) collect(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
 	var in CollectionInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -280,12 +261,9 @@ func (h *Handler) changes(c *gin.Context) {
 }
 
 func (h *Handler) candidates(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
 	var in ChangeSpec
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -294,12 +272,9 @@ func (h *Handler) candidates(c *gin.Context) {
 }
 
 func (h *Handler) createChange(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
 	var in ChangeInput
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -316,17 +291,10 @@ func (h *Handler) change(c *gin.Context) {
 	httpx.Respond(c, res, err)
 }
 
-type versionRequest struct {
-	Version int64 `json:"version" binding:"required,gt=0"`
-}
-
 func (h *Handler) execute(c *gin.Context) {
-	id, ok := paramID(c, "changeId")
-	if !ok {
-		return
-	}
-	var req versionRequest
-	if err := httpx.BindJSON(c, &req); err != nil {
+	var req httpx.Version
+	id, err := httpx.BindIDJSON(c, "changeId", &req)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -353,12 +321,9 @@ func paramID(c *gin.Context, name string) (int64, bool) {
 
 // pagedID parses the fabric ID and the page query.
 func pagedID(c *gin.Context) (int64, page.Query, bool) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return 0, page.Query{}, false
-	}
 	var q page.Query
-	if err := httpx.BindQuery(c, &q); err != nil {
+	id, err := httpx.BindIDQuery(c, "id", &q)
+	if err != nil {
 		httpx.Fail(c, err)
 		return 0, page.Query{}, false
 	}

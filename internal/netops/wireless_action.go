@@ -28,16 +28,12 @@ func registerWirelessActions(r gin.IRoutes, guard *authz.Guard, svc *wireless.Se
 		httpx.Respond(c, p, err)
 	})
 	r.POST("/wireless/clients/:id/unblock-deployments", guard.Require(wireless.PermQuery), guard.Require(wireless.PermAction), guard.Require(deploy.PermCreate), func(c *gin.Context) {
-		id, err := httpx.ParamID(c, "id")
-		if err != nil {
-			httpx.Fail(c, err)
-			return
-		}
 		var in struct {
 			wireless.ActionSubject
 			RequestKey string `json:"requestKey" binding:"required,uuid"`
 		}
-		if err := httpx.BindJSON(c, &in); err != nil {
+		id, err := httpx.BindIDJSON(c, "id", &in)
+		if err != nil {
 			httpx.Fail(c, err)
 			return
 		}
@@ -57,7 +53,7 @@ func registerWirelessActions(r gin.IRoutes, guard *authz.Guard, svc *wireless.Se
 			return
 		}
 		d, err := deployments.CreateManaged(ctx, auth.Actor(c), in.RequestKey, "解除无线客户端封禁 "+p.MAC, deploy.ManagedPlan{
-			Kind: "wireless-client", DeviceID: p.ControllerID, Profile: p.Profile, SourceID: p.ClientID, SourceVersion: p.ObservedAt.UnixMicro(), Commands: p.Commands, Parameters: params,
+			Kind: deploy.ManagedWirelessClient, DeviceID: p.ControllerID, Profile: p.Profile, SourceID: p.ClientID, SourceVersion: p.ObservedAt.UnixMicro(), Commands: p.Commands, Parameters: params,
 		})
 		httpx.Respond(c, gin.H{"deploymentId": d.ID}, err)
 	})

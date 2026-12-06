@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -191,7 +192,7 @@ func (s *Service) SaveRules(ctx context.Context, actor int64, in RulesInput) (Ru
 	if err != nil {
 		return Rules{}, err
 	}
-	if _, err := s.ApplyRules(ctx); err != nil {
+	if err := s.ApplyRules(ctx); err != nil {
 		return Rules{}, err
 	}
 	return s.Rules(ctx)
@@ -199,11 +200,10 @@ func (s *Service) SaveRules(ctx context.Context, actor int64, in RulesInput) (Ru
 
 // ApplyRules brings every automatic membership in line with the saved
 // rules and drops automatic rows of devices that lost their fabric role.
-// It returns how many rows changed.
-func (s *Service) ApplyRules(ctx context.Context) (int, error) {
+func (s *Service) ApplyRules(ctx context.Context) error {
 	saved, err := s.Rules(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	compiled := make([]compiledRule, 0, len(saved.Rules))
 	for _, r := range saved.Rules {
@@ -217,9 +217,8 @@ func (s *Service) ApplyRules(ctx context.Context) (int, error) {
 	}
 	candidates, current, err := s.candidates(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	changed := 0
 	seen := map[int64]bool{}
 	for _, d := range candidates {
 		seen[d.ID] = true
@@ -232,19 +231,17 @@ func (s *Service) ApplyRules(ctx context.Context) (int, error) {
 			continue
 		}
 		if err := s.upsertAuto(ctx, d.ID, fabricID, status, saved.Version); err != nil {
-			return changed, err
+			return err
 		}
-		changed++
 	}
 	for id, m := range current {
 		if !seen[id] && m.Source == SourceAuto {
 			if err := s.db.WithContext(ctx).Where("device_id = ? AND source = ?", id, SourceAuto).Delete(&Member{}).Error; err != nil {
-				return changed, fmt.Errorf("fabric: drop member %d: %w", id, err)
+				return fmt.Errorf("fabric: drop member %d: %w", id, err)
 			}
-			changed++
 		}
 	}
-	return changed, nil
+	return nil
 }
 
 // Members returns one page of candidate devices with their membership.
@@ -281,10 +278,7 @@ func (s *Service) Members(ctx context.Context, f MemberFilter) (page.Result[Memb
 		views = append(views, memberView(d, m))
 	}
 	slices.SortFunc(views, func(a, b MemberView) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.IP, b.IP)) })
-	pq := f.Normalize()
-	start := min(pq.Offset(), len(views))
-	end := min(start+pq.PageSize, len(views))
-	return page.New(views[start:end], int64(len(views)), pq), nil
+	return page.Slice(views, f.Query), nil
 }
 
 // SetMember pins or releases one device's membership at its version (0
@@ -380,7 +374,7 @@ func (s *Service) compile(ctx context.Context, rules []RuleInput) ([]compiledRul
 	}
 	if len(ids) > 0 {
 		var n int64
-		if err := s.db.WithContext(ctx).Model(&Fabric{}).Where("id IN ?", keys(ids)).Count(&n).Error; err != nil {
+		if err := s.db.WithContext(ctx).Model(&Fabric{}).Where("id IN ?", slices.Collect(maps.Keys(ids))).Count(&n).Error; err != nil {
 			return nil, fmt.Errorf("fabric: check rule fabrics: %w", err)
 		}
 		if int(n) != len(ids) {
@@ -465,12 +459,4 @@ func sortDevices(ds []device.Device) {
 
 func sameID(a, b *int64) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
-}
-
-func keys[K comparable](m map[K]bool) []K {
-	out := make([]K, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
 }

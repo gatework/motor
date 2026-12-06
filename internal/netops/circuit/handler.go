@@ -90,13 +90,9 @@ func (h *Handler) create(c *gin.Context) {
 }
 
 func (h *Handler) update(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var in Input
-	if err := httpx.BindJSON(c, &in); err != nil {
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -104,18 +100,10 @@ func (h *Handler) update(c *gin.Context) {
 	httpx.Respond(c, res, err)
 }
 
-type versionQuery struct {
-	Version int64 `form:"version" binding:"required,gt=0"`
-}
-
 func (h *Handler) remove(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
+	var q httpx.Version
+	id, err := httpx.BindIDQuery(c, "id", &q)
 	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	var q versionQuery
-	if err := httpx.BindQuery(c, &q); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
@@ -127,13 +115,9 @@ type trafficQuery struct {
 }
 
 func (h *Handler) traffic(c *gin.Context) {
-	id, err := httpx.ParamID(c, "id")
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
 	var q trafficQuery
-	if err := httpx.BindQuery(c, &q); err != nil {
+	id, err := httpx.BindIDQuery(c, "id", &q)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}

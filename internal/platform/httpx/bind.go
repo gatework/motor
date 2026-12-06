@@ -19,6 +19,11 @@ type IDs struct {
 	IDs []int64 `json:"ids" binding:"required,min=1,max=500,dive,gt=0"`
 }
 
+// Version is the expected revision of a versioned resource.
+type Version struct {
+	Version int64 `json:"version" form:"version" binding:"required,gt=0"`
+}
+
 // BindJSON decodes and validates the JSON body into v.
 func BindJSON(c *gin.Context, v any) error {
 	return bindError(c.ShouldBindJSON(v))
@@ -27,6 +32,24 @@ func BindJSON(c *gin.Context, v any) error {
 // BindQuery decodes and validates the query string into v.
 func BindQuery(c *gin.Context, v any) error {
 	return bindError(c.ShouldBindQuery(v))
+}
+
+// BindIDJSON validates a resource ID before decoding its JSON body.
+func BindIDJSON(c *gin.Context, name string, v any) (int64, error) {
+	id, err := ParamID(c, name)
+	if err != nil {
+		return 0, err
+	}
+	return id, BindJSON(c, v)
+}
+
+// BindIDQuery validates a resource ID before decoding its query parameters.
+func BindIDQuery(c *gin.Context, name string, v any) (int64, error) {
+	id, err := ParamID(c, name)
+	if err != nil {
+		return 0, err
+	}
+	return id, BindQuery(c, v)
 }
 
 // ParamID parses the positive integer path parameter name.
