@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"github.com/gatework/motor/internal/platform/apperr"
+	"github.com/gatework/net-connector/terminal"
 	netdevice "github.com/gatework/netops/device"
 	sdk "github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
@@ -111,7 +111,7 @@ func (p ActionPlan) Matches(subject ActionSubject) bool {
 }
 
 // ReadCommand reads a complete command reply through the leased controller session.
-type ReadCommand func(context.Context, string) (string, error)
+type ReadCommand func(context.Context, string) (terminal.Response, error)
 
 // CheckBefore reads the static list and returns whether restoration is already
 // satisfied, or a verifier to run on the same controller after the approved write.
@@ -143,40 +143,12 @@ func (p ActionPlan) observe(ctx context.Context, read ReadCommand) (action.State
 	if err := p.verifyController(ctx, read); err != nil {
 		return action.State{}, err
 	}
-	body, err := read(ctx, p.Readback)
+	reply, err := read(ctx, p.Readback)
 	if err != nil {
 		return action.State{}, fmt.Errorf("wireless: read static blacklist: %w", err)
 	}
-	// Observe identifies listed MACs. Require a recognized complete table before
-	// interpreting a missing MAC as absence. Unrecognized device replies fail closed.
-	header := false
-	var table strings.Builder
-	for line := range strings.Lines(body) {
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			continue
-		}
-		normalized := strings.Join(fields, " ")
-		if !header {
-			if !strings.EqualFold(normalized, "MAC address Duration") {
-				return action.State{}, errUnverified
-			}
-			header = true
-		} else if strings.Trim(normalized, "- ") != "" {
-			if len(fields) < 2 {
-				return action.State{}, errUnverified
-			}
-			if _, err := sdk.ParseMAC(fields[0]); err != nil {
-				return action.State{}, errUnverified
-			}
-		}
-		table.WriteString(normalized)
-		table.WriteByte('\n')
-	}
-	if !header {
-		return action.State{}, errUnverified
-	}
-	state, err := h3c.New(h3c.Options{}).Observe(p.Kind, p.change.MAC, table.String())
+	// The SDK checks completeness from the command exchange, including the prompt.
+	state, err := h3c.New(h3c.Options{}).Observe(p.Kind, p.change.MAC, reply.Raw)
 	if err != nil {
 		return action.State{}, fmt.Errorf("wireless: decode static blacklist: %w", err)
 	}

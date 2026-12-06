@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	fm "github.com/gatework/firemon"
 	finv "github.com/gatework/firemon/inventory"
 
 	"github.com/gatework/motor/internal/netops/device"
@@ -186,13 +187,65 @@ func TestParseConfig_Errors(t *testing.T) {
 	}
 }
 
+func TestProjectAndVerifyNAT(t *testing.T) {
+	t.Parallel()
+	fw, err := parseConfig(t.Context(), Instance{Vendor: "hillstone"}, readConfig(t, "hillstone.cfg"), DefaultMaxConfigBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fw.Config()
+	client, public := fm.NamedAddress("client"), fm.NamedAddress("public")
+	cfg.StaticMappings = []fm.StaticMappingSpec{{ID: "10", Real: client, Mapped: public}}
+	cfg.NATRules = []fm.NATRuleSpec{{
+		ID: "20", Source: []fm.AddressRef{client},
+		TranslatedSource: fm.Translation{Mode: fm.TranslationModeAddress, Addresses: []fm.AddressRef{public}},
+	}}
+	base, err := fm.Compile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := project(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []objectKey{{KindStaticNAT, "10"}, {KindDynamicNAT, "20"}} {
+		if p.counts[key.kind] != 1 {
+			t.Errorf("%s count = %d, want 1", key.kind, p.counts[key.kind])
+		}
+		for _, address := range []string{"client", "public"} {
+			ref := pendingRef{key, objectKey{KindAddress, address}, "uses"}
+			if !slices.Contains(p.refs, ref) {
+				t.Errorf("missing NAT reference %+v", ref)
+			}
+		}
+	}
+	if !sameNAT(base, base) {
+		t.Fatal("identical NAT rejected")
+	}
+	for _, kind := range []Kind{KindStaticNAT, KindDynamicNAT} {
+		changed := base.Config()
+		if kind == KindStaticNAT {
+			changed.StaticMappings[0].Disabled = true
+		} else {
+			changed.NATRules[0].Disabled = true
+		}
+		next, err := fm.Compile(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sameNAT(base, next) {
+			t.Errorf("%s change was accepted", kind)
+		}
+	}
+}
+
 func TestAnalyzeAndDesignOffline(t *testing.T) {
 	t.Parallel()
 	fw, err := parseConfig(t.Context(), Instance{ID: 1, Vendor: "paloalto"}, readConfig(t, "panos.set"), DefaultMaxConfigBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine, err := finv.New([]finv.Member{{Name: "fw-1", Firewall: fw, Active: true}}, finv.Options{})
+	engine, err := finv.New([]finv.Member{{Name: "fw-1", Firewall: fw, DeclaredRole: finv.RoleActive}}, finv.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +337,7 @@ func TestHillstoneDraftRendersVerifiedGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	native, err := finv.New([]finv.Member{{Name: "fw-1", Firewall: fw, Active: true}}, finv.Options{})
+	native, err := finv.New([]finv.Member{{Name: "fw-1", Firewall: fw, DeclaredRole: finv.RoleActive}}, finv.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

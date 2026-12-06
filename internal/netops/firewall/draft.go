@@ -484,7 +484,7 @@ func describePlan(dev *DraftDevice, merged *design.Plan, plan DraftPlan) error {
 // change to an address object used by NAT would otherwise be invisible.
 func sameNAT(a, b *fm.Firewall) bool {
 	ar, br := a.NATRules(), b.NATRules()
-	as, bs := a.StaticNATs(), b.StaticNATs()
+	as, bs := a.StaticMappings(), b.StaticMappings()
 	if len(ar) != len(br) || len(as) != len(bs) {
 		return false
 	}

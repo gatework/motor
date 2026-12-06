@@ -205,14 +205,20 @@ func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, err
 
 // ReadCommand returns a complete, accepted reply body for a domain readback.
 func (s *Session) ReadCommand(ctx context.Context, cmd string) (string, error) {
+	r, err := s.ReadResponse(ctx, cmd)
+	return r.Text(), err
+}
+
+// ReadResponse returns the accepted exchange with its observed closing prompt.
+func (s *Session) ReadResponse(ctx context.Context, cmd string) (terminal.Response, error) {
 	r, err := s.Run(ctx, terminal.Command{Text: cmd})
 	if err != nil {
-		return "", err
+		return terminal.Response{}, err
 	}
 	if !r.OK() || r.Prompt == "" {
-		return "", failure.New(failure.CodeIncomplete, "access: readback incomplete")
+		return terminal.Response{}, failure.New(failure.CodeIncomplete, "access: readback incomplete")
 	}
-	return r.Text(), nil
+	return r, nil
 }
 
 // CommitScript runs a candidate transaction through the platform's commit procedure.

@@ -2,11 +2,13 @@ package firewall
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	fm "github.com/gatework/firemon"
+	"github.com/gatework/firemon/vendors/paloalto"
 	"github.com/gatework/netops/parse"
 
 	"github.com/gatework/motor/internal/netops/device"
@@ -65,11 +67,17 @@ func parseConfig(ctx context.Context, inst Instance, text string, maxBytes int) 
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := p.Parse(text)
+	cfg, err := p.ParseContext(ctx, text)
+	multipleSystems := errors.Is(err, paloalto.ErrMultipleVirtualSystems)
+	if multipleSystems {
+		// Store an incomplete snapshot with the original source. No single
+		// policy view represents this backup.
+		cfg, err = p.ParseContext(ctx, "")
+	}
 	if err != nil {
 		return nil, ErrConfigInvalid
 	}
-	if !identifiesContext(inst, text) {
+	if multipleSystems || !identifiesContext(inst, text) {
 		cfg.Diagnostics = append(cfg.Diagnostics, fm.Diagnostic{Reason: "configuration does not establish the requested policy context"})
 	}
 	if err = ctx.Err(); err != nil {

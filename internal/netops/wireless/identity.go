@@ -53,11 +53,11 @@ func (p ActionPlan) verifyController(ctx context.Context, read ReadCommand) erro
 	}
 	out := make([]string, 0, len(probe.Commands))
 	for _, command := range probe.Commands {
-		body, err := read(ctx, command)
+		reply, err := read(ctx, command)
 		if err != nil {
 			return errUnverified
 		}
-		out = append(out, body)
+		out = append(out, reply.Text())
 	}
 	if parsedSerial(probe, out) != p.serialDigest {
 		return ErrActionStale

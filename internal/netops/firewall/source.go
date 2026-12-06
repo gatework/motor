@@ -67,7 +67,7 @@ func (r *Runner) inventory(ctx context.Context, domainID int64) (*inventory, err
 		if err != nil {
 			return nil, err
 		}
-		member := finv.Member{Name: key, Firewall: fw, Active: true, Naming: p.Naming}
+		member := finv.Member{Name: key, Firewall: fw, DeclaredRole: finv.RoleActive, Naming: p.Naming}
 		members = append(members, member)
 		if !sc.all && !sc.networks.IsEmpty() {
 			opts.Protections = append(opts.Protections, finv.Protection{Firewall: key, Networks: sc.networks.Prefixes()})
