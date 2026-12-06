@@ -54,8 +54,8 @@ fabric:
   collect_parallel: 4
   device_timeout: 5m
   max_change_targets: 50
-firewall:
-  snapshot_dir: data/firewall   # mount persistently
+firemon:
+  snapshot_dir: data/firemon   # mount persistently
   max_config_bytes: 16777216
   max_request_rows: 1000
   max_collection_targets: 100

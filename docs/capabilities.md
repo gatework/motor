@@ -89,24 +89,24 @@ rules become permission keys; GET-for-write disappears.
 | `orders/:id/{execute,cancel,retry}` | `deployments/:id/{execute,cancel,retry}` (tasks `deploy:start`, `deploy:target`, periodic `deploy:recover`) | `network:deploy:{execute,cancel,retry}` | done |
 | `orders/:id/targets/:targetId` | `deployments/:id/targets/:targetId` (output and receipts) | `network:deploy:query` | done |
 
-## Firewall (firewall) — phase 5
+## Firemon — phase 5
 
-Prefix `firewalls`. Keys `network:firewall:{list,query,import,edit,design,collect,onboard}`. Online collection and backup imports share the registered device instance and its current snapshot. Convergence and migration use a pinned complete snapshot and produce review artifacts.
+Prefix `firemon`. Keys `network:firemon:{list,query,import,edit,design,collect,onboard}`. Online collection and backup imports share the registered device instance and its current snapshot. Convergence and migration use a pinned complete snapshot and produce review artifacts.
 
 | Area | New | Status |
 |---|---|---|
-| Inventory | `firewalls/options`, `firewalls/domains` (+POST, PUT/DELETE `:id?version=`), `firewalls/instances` (+POST, `:id`, PUT/DELETE), `instances/:id/{settings,coverage}` | done |
-| Physical inventory | `GET firewalls/appliances` filters by device, group, vendor, cluster, state and keyword. Each row carries connection readiness, current and archived instances. `POST appliances/discover`, `appliances/onboard`, `appliances/:id/{ignore,restore,offboard}` require onboarding permission. | done |
-| HA representation | `GET firewalls/clusters[/:id]`, `PUT clusters/:id`, `POST clusters/:id/{members,switchover}`. The cluster domain is the default for new contexts. A switchover records actor, time, member and version. | done |
-| Collection | `firewalls/collections` (+POST `{requestKey, kind: login_test|capture, instanceIds}`), `collections/:id`, `collections/:id/cancel` → task `firewall:collect` | done |
-| Import | `firewalls/instances/:id/imports` (+POST), `imports/:id`, `imports/:id/cancel` → task `firewall:import` | done |
+| Inventory | `firemon/options`, `firemon/domains` (+POST, PUT/DELETE `:id?version=`), `firemon/instances` (+POST, `:id`, PUT/DELETE), `instances/:id/{settings,coverage}` | done |
+| Physical inventory | `GET firemon/appliances` filters by device, group, vendor, cluster, state and keyword. Each row carries connection readiness, current and archived instances. `POST appliances/discover`, `appliances/onboard`, `appliances/:id/{ignore,restore,offboard}` require onboarding permission. | done |
+| HA representation | `GET firemon/clusters[/:id]`, `PUT clusters/:id`, `POST clusters/:id/{members,switchover}`. The cluster domain is the default for new contexts. A switchover records actor, time, member and version. | done |
+| Collection | `firemon/collections` (+POST `{requestKey, kind: login_test|capture, instanceIds}`), `collections/:id`, `collections/:id/cancel` → task `firemon:collect` | done |
+| Import | `firemon/instances/:id/imports` (+POST), `imports/:id`, `imports/:id/cancel` → task `firemon:import` | done |
 | Snapshot browse | `instances/:id/snapshots`, `snapshots/:id`, `snapshots/:id/objects/:kind`, `objects/:id`, `objects/:id/references` | done |
-| Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id`, `analyses/:id/cancel` → task `firewall:analyze` | done |
-| Design | `drafts` (+`:id`, `:id/reanalyze`, `:id/cancel`) → task `firewall:design` | done |
-| Recovery | periodic `firewall:discover` and `firewall:recover` | done |
+| Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id`, `analyses/:id/cancel` → task `firemon:analyze` | done |
+| Design | `drafts` (+`:id`, `:id/reanalyze`, `:id/cancel`) → task `firemon:design` | done |
+| Recovery | periodic `firemon:discover` and `firemon:recover` | done |
 | Physical connection settings | Readiness is included in the appliance page. Overrides use `PUT devices/:id/connection` with the device connection permission. | done |
-| Device registration and zone bindings | `POST firewalls/instances` accepts an offline source or a member context. Creating a new physical registration by management IP additionally requires onboarding permission. `PUT instances/:id` moves the logical context. `PUT instances/:id/settings` changes its protection scope across live members. | done |
-| Convergence and migration | `GET/POST firewalls/snapshots/:id/lifecycle`, `GET firewalls/lifecycle/:id`, `POST firewalls/lifecycle/:id/cancel` | done |
+| Device registration and zone bindings | `POST firemon/instances` accepts an offline source or a member context. Creating a new physical registration by management IP additionally requires onboarding permission. `PUT instances/:id` moves the logical context. `PUT instances/:id/settings` changes its protection scope across live members. | done |
+| Convergence and migration | `GET/POST firemon/snapshots/:id/lifecycle`, `GET firemon/lifecycle/:id`, `POST firemon/lifecycle/:id/cancel` | done |
 
 ## Fabric (fabric) — phase 6
 
@@ -143,7 +143,7 @@ Controller lists return `accessPoints`, `onlineAccessPoints`, `clients`, `lastCo
 |---|---|
 | inventory sync worker (DB claim) | task `device:sync`, unique per process |
 | delivery runner (DB claim + device lease) | task `deploy:target` on queue `critical` |
-| firewall offline worker, collection worker | tasks `firewall:{import,collect,analyze,design,lifecycle}`, periodic `firewall:discover` and `firewall:recover` |
+| firewall offline worker, collection worker | tasks `firemon:{import,collect,analyze,design,lifecycle}`, periodic `firemon:discover` and `firemon:recover` |
 | fabric worker (schedule + collection + change) | tasks `fabric:{collect,change}`, periodic `fabric:{schedule,recover}` |
 | wireless worker | task `wireless:collect`, periodic `wireless:{schedule,recover}` |
 | cron scheduler with DB leader lease | asynq scheduler with `PeriodicTaskConfigProvider` over `job` |

@@ -23,7 +23,7 @@ import (
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/diagnostic"
 	"github.com/gatework/motor/internal/netops/fabric"
-	"github.com/gatework/motor/internal/netops/firewall"
+	"github.com/gatework/motor/internal/netops/firemon"
 	"github.com/gatework/motor/internal/netops/wireless"
 	"github.com/gatework/motor/internal/platform/authz"
 )
@@ -43,7 +43,7 @@ type Module struct {
 	deployer    *deploy.Runner
 	wireless    *wireless.Runner
 	fabric      *fabric.Runner
-	firewall    *firewall.Runner
+	firemon     *firemon.Runner
 
 	deviceHandler     *device.Handler
 	circuitHandler    *circuit.Handler
@@ -52,7 +52,7 @@ type Module struct {
 	deployHandler     *deploy.Handler
 	wirelessHandler   *wireless.Handler
 	fabricHandler     *fabric.Handler
-	firewallHandler   *firewall.Handler
+	firemonHandler    *firemon.Handler
 }
 
 // New constructs the network services using the application-owned connections.
@@ -94,7 +94,7 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	})
 	n.wirelessSvc = wsvc
 	n.deployer = deploy.NewRunner(deployments, leases, deploy.ConnectorDialer(), log, map[deploy.ManagedKind]deploy.CheckOperation{
-		deploy.ManagedFirewallPolicy: n.checkFirewall,
+		deploy.ManagedFiremonPolicy:  n.checkFiremon,
 		deploy.ManagedWirelessClient: checkWirelessAction(wsvc, guard),
 	})
 	n.wireless = wireless.NewRunner(wsvc, n.connections, leases, wireless.ConnectorDialer(), log)
@@ -108,25 +108,25 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	n.fabric = fabric.NewRunner(fabrics, leases, fabric.ConnectorDialer(), log)
 	n.fabricHandler = fabric.NewHandler(fabrics)
 
-	fw := cfg.Firewall
-	firewalls := firewall.NewService(db, tasks, inspector, devices, n.connections, firewall.Config{
+	fw := cfg.Firemon
+	firemons := firemon.NewService(db, tasks, inspector, devices, n.connections, firemon.Config{
 		SnapshotDir: fw.SnapshotDir, MaxConfigBytes: fw.MaxConfigBytes, MaxRequestRows: fw.MaxRequestRows,
 		MaxCollectionTargets: fw.MaxCollectionTargets, CollectTimeout: fw.CollectTimeout, AnalysisTimeout: fw.AnalysisTimeout,
 	})
-	if n.firewall, err = firewall.NewRunner(firewalls, n.connections, leases, firewall.ConnectorDialer(), log); err != nil {
+	if n.firemon, err = firemon.NewRunner(firemons, n.connections, leases, firemon.ConnectorDialer(), log); err != nil {
 		return nil, fmt.Errorf("netops: %w", err)
 	}
-	n.firewallHandler = firewall.NewHandler(firewalls)
+	n.firemonHandler = firemon.NewHandler(firemons)
 	n.runKinds = map[string]runKind{
 		"diagnostic":          {diagnostic.PermRun, diagnostic.PermRun, n.diagnostics.Stop},
 		"deployment":          {deploy.PermQuery, deploy.PermCancel, deployments.Cancel},
 		"fabric.change":       {fabric.PermQuery, fabric.PermExecute, fabrics.CancelChange},
 		"fabric.collection":   {read: fabric.PermQuery},
 		"wireless.collection": {read: wireless.PermQuery},
-		"firewall.import":     {firewall.PermList, firewall.PermImport, func(ctx context.Context, _ int64, id int64) error { return firewalls.CancelImport(ctx, id) }},
-		"firewall.collection": {firewall.PermList, firewall.PermCollect, func(ctx context.Context, _ int64, id int64) error { return firewalls.CancelCollection(ctx, id) }},
-		"firewall.analysis":   {firewall.PermQuery, firewall.PermQuery, firewalls.CancelAnalysis},
-		"firewall.draft":      {firewall.PermDesign, firewall.PermDesign, firewalls.CancelDraft},
+		"firemon.import":      {firemon.PermList, firemon.PermImport, func(ctx context.Context, _ int64, id int64) error { return firemons.CancelImport(ctx, id) }},
+		"firemon.collection":  {firemon.PermList, firemon.PermCollect, func(ctx context.Context, _ int64, id int64) error { return firemons.CancelCollection(ctx, id) }},
+		"firemon.analysis":    {firemon.PermQuery, firemon.PermQuery, firemons.CancelAnalysis},
+		"firemon.draft":       {firemon.PermDesign, firemon.PermDesign, firemons.CancelDraft},
 	}
 
 	n.deviceHandler = device.NewHandler(devices, device.NewGroups(db), n.syncer)
@@ -170,7 +170,7 @@ func (n *Module) RegisterRoutes(r gin.IRoutes) {
 	guard := n.guard
 	n.registerRuns(r)
 	registerWirelessActions(r, guard, n.wirelessSvc, n.deployments)
-	r.POST("/firewalls/drafts/:id/deployments", guard.Require(firewall.PermDesign), guard.Require(deploy.PermCreate), n.prepareFirewallChange)
+	r.POST("/firemon/drafts/:id/deployments", guard.Require(firemon.PermDesign), guard.Require(deploy.PermCreate), n.prepareFiremonChange)
 	r.GET("/devices/:id/capabilities", guard.Require(device.PermQuery), n.capabilities)
 	r.POST("/configurations/compare", guard.Require(device.PermQuery), compareConfigurations)
 	n.deviceHandler.Register(r, guard)
@@ -180,7 +180,7 @@ func (n *Module) RegisterRoutes(r gin.IRoutes) {
 	n.deployHandler.Register(r, guard)
 	n.wirelessHandler.Register(r, guard)
 	n.fabricHandler.Register(r, guard)
-	n.firewallHandler.Register(r, guard)
+	n.firemonHandler.Register(r, guard)
 }
 
 // Shutdown drains the host-bound diagnostic processes.
@@ -193,7 +193,7 @@ func (n *Module) RegisterTasks(ctx context.Context, mux *asynq.ServeMux) error {
 	n.deployer.Register(mux)
 	n.wireless.Register(mux)
 	n.fabric.Register(mux)
-	n.firewall.Register(mux)
+	n.firemon.Register(mux)
 	return n.syncer.Recover(ctx)
 }
 
@@ -202,7 +202,7 @@ func (n *Module) Schedule() []*asynq.PeriodicTaskConfig {
 	out := []*asynq.PeriodicTaskConfig{n.syncer.Schedule(), n.sweeper.Schedule(), n.deployer.Schedule()}
 	out = append(out, n.wireless.Schedule()...)
 	out = append(out, n.fabric.Schedule()...)
-	return append(out, n.firewall.Schedule()...)
+	return append(out, n.firemon.Schedule()...)
 }
 
 // Permissions lists network resource permissions for the role catalogue.
@@ -215,7 +215,7 @@ func Permissions() []authz.Permission {
 	catalog = append(catalog, deploy.Permissions()...)
 	catalog = append(catalog, wireless.Permissions()...)
 	catalog = append(catalog, fabric.Permissions()...)
-	catalog = append(catalog, firewall.Permissions()...)
+	catalog = append(catalog, firemon.Permissions()...)
 	catalog = append(catalog, authz.Resource(device.PermNetwork, "network:run", "运行记录", 10, authz.ActionList)...)
 	return catalog
 }

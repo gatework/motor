@@ -11,7 +11,7 @@ declared:
   - ./internal/netops/device
   - ./internal/netops/diagnostic
   - ./internal/netops/fabric
-  - ./internal/netops/firewall
+  - ./internal/netops/firemon
   - ./internal/iam
   - ./internal/job
   - ./internal/system
@@ -45,20 +45,20 @@ rules:
     deny: [./internal/...]
 
   - name: business domains never depend on wiring or commands
-    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
+    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firemon]
     deny: [./internal/app, ./internal/cli]
 
   - name: platform domains do not reach into each other or into network domains
     packages: [./internal/iam, ./internal/system, ./internal/job]
-    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
+    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firemon]
 
   - name: the inventory is the network kernel and depends on no other network domain
     packages: [./internal/netops/device]
-    deny: [./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firewall]
+    deny: [./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firemon]
 
   - name: device access serves deployments, never the reverse
     packages: [./internal/netops/access]
-    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/firewall]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/firemon]
 
   - name: diagnostics touch no device and no other network domain
     packages: [./internal/netops/diagnostic]
@@ -70,12 +70,12 @@ rules:
 
   - name: wireless reads inventory and device access only
     packages: [./internal/netops/wireless]
-    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/firewall, ./internal/netops/fabric, ./internal/app, ./internal/cli]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/firemon, ./internal/netops/fabric, ./internal/app, ./internal/cli]
 
   - name: fabrics reach devices only through inventory and device access
     packages: [./internal/netops/fabric]
-    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/firewall, ./internal/netops/wireless, ./internal/app, ./internal/cli]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/firemon, ./internal/netops/wireless, ./internal/app, ./internal/cli]
 
-  - name: firewalls use the inventory and device access, never other network domains
-    packages: [./internal/netops/firewall]
+  - name: firemon uses the inventory and device access, never other network domains
+    packages: [./internal/netops/firemon]
     deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/wireless, ./internal/app, ./internal/cli]

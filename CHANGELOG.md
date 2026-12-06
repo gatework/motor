@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Use `firemon` for the module, API routes, permissions, task and activity
+  kinds, device classification, and configuration. Migration 28 preserves
+  existing data and grants under the new names.
+
 ### Removed
 
 - The firewall cluster `failover` field. Operators confirm the active member

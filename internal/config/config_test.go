@@ -12,6 +12,7 @@ func TestLoad_FromEnvironment(t *testing.T) {
 	t.Setenv("MOTOR_REDIS_ADDR", "redis:6379")
 	t.Setenv("MOTOR_AUTH_JWT_SECRET", strings.Repeat("s", 32))
 	t.Setenv("MOTOR_HTTP_ADDR", ":9000")
+	t.Setenv("MOTOR_FIREMON_SNAPSHOT_DIR", "/snapshots/firemon")
 
 	c, err := config.Load("")
 	if err != nil {
@@ -19,6 +20,9 @@ func TestLoad_FromEnvironment(t *testing.T) {
 	}
 	if c.HTTP.Addr != ":9000" || c.Database.URL != "postgres://u:p@db/motor" || c.Worker.Queues["critical"] == 0 {
 		t.Fatalf("Load() = %+v", c)
+	}
+	if c.Firemon.SnapshotDir != "/snapshots/firemon" {
+		t.Fatalf("Firemon snapshot directory = %q", c.Firemon.SnapshotDir)
 	}
 }
 

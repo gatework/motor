@@ -30,6 +30,18 @@ YAML file (`-c config.yml`) or a `MOTOR_*` variable (`http.addr` →
 | `GET /metrics` | Prometheus, bearer `MOTOR_METRICS_TOKEN` |
 | `/api/v1/...` | the API, see `docs/capabilities.md` |
 
+### Upgrade to Firemon
+
+Stop the API and worker before applying migration 28. Run `motor migrate up`
+and `motor seed`, then start the API, worker and UI from the same revision of
+the Firemon contract. The backend uses `/api/v1/netops/firemon` and the UI
+uses `/network/firemon`.
+
+Use `firemon.snapshot_dir` or `MOTOR_FIREMON_SNAPSHOT_DIR` for the existing
+snapshot directory. If you adopt the new default `data/firemon`, move the
+existing archive there before starting the worker. Queued database jobs are
+resubmitted by the Firemon recovery task under the new task names.
+
 ## Develop
 
 ```sh

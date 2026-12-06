@@ -35,7 +35,7 @@ func NewClassifier() Classifier {
 		{"LEF", Classification{"leaf_switch", "switch"}},
 		{"BDR", Classification{"border_switch", "switch"}},
 		{"SPN", Classification{"spine_switch", "switch"}},
-		{"FW", Classification{"firewall", "firewall"}},
+		{"FW", Classification{Firemon, Firemon}},
 		{"LB", Classification{"load_balancer", "load_balancer"}},
 		{"WLC", Classification{"wireless_controller", "wireless_controller"}},
 		{"AP", Classification{"wireless_ap", "wireless_ap"}},

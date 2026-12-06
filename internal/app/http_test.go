@@ -99,7 +99,7 @@ func newApp(t *testing.T) (http.Handler, *gorm.DB) {
 		HTTP:     config.HTTP{UploadDir: t.TempDir(), UploadMaxBytes: 1 << 20},
 		Device:   config.Device{HostKeyPolicy: "strict"},
 		Deploy:   config.Deploy{TargetTimeout: time.Minute, MaxTargets: 10, MaxScriptBytes: 1024},
-		Firewall: config.Firewall{SnapshotDir: t.TempDir()},
+		Firemon:  config.Firemon{SnapshotDir: t.TempDir()},
 	}
 	a, err := app.New(t.Context(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -158,7 +158,7 @@ func TestHTTP_AccessControl(t *testing.T) {
 
 	status, env := admin.do(http.MethodPost, "/api/v1/roles", map[string]any{
 		"key": "viewer", "name": "只读", "status": "active",
-		"permissions": []string{"network:circuit:list", "network:circuit:query"},
+		"permissions": []string{"network:circuit:list", "network:circuit:query", "network:firemon:list"},
 	})
 	if status != http.StatusOK {
 		t.Fatalf("create role: %d %s", status, env.Msg)
@@ -182,6 +182,9 @@ func TestHTTP_AccessControl(t *testing.T) {
 		{http.MethodGet, "/api/v1/netops/circuits", nil, http.StatusOK},
 		{http.MethodGet, "/api/v1/netops/circuits/999", nil, http.StatusNotFound},
 		{http.MethodPost, "/api/v1/netops/circuits", map[string]any{}, http.StatusForbidden},
+		{http.MethodGet, "/api/v1/netops/firemon/options", nil, http.StatusOK},
+		{http.MethodGet, "/api/v1/netops/firemon/requests", nil, http.StatusForbidden},
+		{http.MethodGet, "/api/v1/netops/firewalls/options", nil, http.StatusNotFound},
 		{http.MethodGet, "/api/v1/users", nil, http.StatusForbidden},
 		{http.MethodGet, "/api/v1/nope", nil, http.StatusNotFound},
 	}
@@ -217,6 +220,9 @@ func TestHTTP_AccessControl(t *testing.T) {
 	}
 	if got, _ := bob.do(http.MethodGet, "/api/v1/netops/circuits", nil); got != http.StatusForbidden {
 		t.Fatalf("bob after revoke = %d, want 403", got)
+	}
+	if got, _ := bob.do(http.MethodGet, "/api/v1/netops/firemon/options", nil); got != http.StatusForbidden {
+		t.Fatalf("Firemon after revoke = %d, want 403", got)
 	}
 
 	if got, _ := bob.do(http.MethodDelete, "/api/v1/session", nil); got != http.StatusOK {
@@ -284,7 +290,7 @@ func TestHTTP_NetopsActivity(t *testing.T) {
 	}
 }
 
-func TestHTTP_FirewallClusterUpdate(t *testing.T) {
+func TestHTTP_FiremonClusterUpdate(t *testing.T) {
 	h, db := newApp(t)
 	admin := &client{t: t, h: h}
 	admin.login("admin", "123456")
@@ -292,13 +298,13 @@ func TestHTTP_FirewallClusterUpdate(t *testing.T) {
 	var cluster struct {
 		ID, DomainID, Version int64
 	}
-	err := db.Raw(`INSERT INTO firewall_clusters (name, domain_id, vendor)
-		SELECT 'edge', id, 'paloalto' FROM firewall_domains WHERE is_default
+	err := db.Raw(`INSERT INTO firemon_clusters (name, domain_id, vendor)
+		SELECT 'edge', id, 'paloalto' FROM firemon_domains WHERE is_default
 		RETURNING id, domain_id, version`).Scan(&cluster).Error
 	if err != nil || cluster.ID == 0 {
 		t.Fatalf("create cluster fixture: %+v, %v", cluster, err)
 	}
-	base := "/api/v1/netops/firewalls/clusters/"
+	base := "/api/v1/netops/firemon/clusters/"
 	if status, env := admin.do(http.MethodPut, base+"invalid", map[string]any{}); status != http.StatusBadRequest || !strings.Contains(env.Msg, "路径参数 id") {
 		t.Fatalf("invalid cluster ID: %d %s", status, env.Msg)
 	}
@@ -316,7 +322,7 @@ func TestHTTP_FirewallClusterUpdate(t *testing.T) {
 	if bytes.Contains(env.Data, []byte(`"failover"`)) {
 		t.Fatal("obsolete failover field still returned")
 	}
-	if status, env := admin.do(http.MethodPut, path, input); status != http.StatusConflict || env.Reason != "firewall.version_conflict" {
+	if status, env := admin.do(http.MethodPut, path, input); status != http.StatusConflict || env.Reason != "firemon.version_conflict" {
 		t.Fatalf("stale cluster update: %d %s", status, env.Reason)
 	}
 }

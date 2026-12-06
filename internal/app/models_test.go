@@ -13,7 +13,7 @@ import (
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/diagnostic"
 	"github.com/gatework/motor/internal/netops/fabric"
-	"github.com/gatework/motor/internal/netops/firewall"
+	"github.com/gatework/motor/internal/netops/firemon"
 	"github.com/gatework/motor/internal/netops/wireless"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
 	"github.com/gatework/motor/internal/system"
@@ -37,10 +37,10 @@ func TestModels_MatchSchema(t *testing.T) {
 		&fabric.Fabric{}, &fabric.RuleSet{}, &fabric.Rule{}, &fabric.Member{}, &fabric.Observation{},
 		&fabric.Collection{}, &fabric.CollectionTarget{}, &fabric.Assessment{}, &fabric.Finding{},
 		&fabric.Change{}, &fabric.ChangeTarget{}, &fabric.Receipt{},
-		&firewall.Domain{}, &firewall.PolicyContext{}, &firewall.Confirmation{},
-		&firewall.Appliance{}, &firewall.Cluster{}, &firewall.Instance{}, &firewall.Snapshot{},
-		&firewall.Object{}, &firewall.ObjectRef{}, &firewall.Import{}, &firewall.Collection{},
-		&firewall.CollectionTarget{}, &firewall.Request{}, &firewall.Analysis{}, &firewall.Draft{}, &firewall.LifecycleJob{},
+		&firemon.Domain{}, &firemon.PolicyContext{}, &firemon.Confirmation{},
+		&firemon.Appliance{}, &firemon.Cluster{}, &firemon.Instance{}, &firemon.Snapshot{},
+		&firemon.Object{}, &firemon.ObjectRef{}, &firemon.Import{}, &firemon.Collection{},
+		&firemon.CollectionTarget{}, &firemon.Request{}, &firemon.Analysis{}, &firemon.Draft{}, &firemon.LifecycleJob{},
 	}
 	for _, m := range models {
 		parsed := &gorm.Statement{DB: db}
