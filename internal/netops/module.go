@@ -166,7 +166,7 @@ func deviceAccess(c config.Device) access.Config {
 }
 
 // RegisterRoutes mounts authenticated network resources.
-func (n *Module) RegisterRoutes(r gin.IRoutes) {
+func (n *Module) RegisterRoutes(r gin.IRouter) {
 	guard := n.guard
 	n.registerRuns(r)
 	registerWirelessActions(r, guard, n.wirelessSvc, n.deployments)
@@ -178,6 +178,7 @@ func (n *Module) RegisterRoutes(r gin.IRoutes) {
 	n.circuitHandler.Register(r, guard)
 	n.diagnosticHandler.Register(r, guard)
 	n.deployHandler.Register(r, guard)
+	n.deployHandler.RegisterFiremonReview(r.Group("/firemon", guard.Require(firemon.PermList)), guard)
 	n.wirelessHandler.Register(r, guard)
 	n.fabricHandler.Register(r, guard)
 	n.firemonHandler.Register(r, guard)

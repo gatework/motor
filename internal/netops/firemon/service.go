@@ -70,8 +70,10 @@ type DeviceReader interface {
 	Get(ctx context.Context, id int64) (device.Device, error)
 }
 
-// ConnectionReader supplies readiness for a page of inventory devices.
-type ConnectionReader interface {
+// Connections supplies effective device settings and versioned overrides for registered appliances.
+type Connections interface {
+	Effective(ctx context.Context, deviceID int64) (access.Connection, error)
+	Set(ctx context.Context, actor, deviceID int64, in access.ConnectionInput) (access.Connection, error)
 	ForDevices(ctx context.Context, devices []device.Device) (map[int64]access.Connection, error)
 }
 
@@ -88,7 +90,7 @@ type Canceller interface {
 // Service manages firewall inventory, snapshots, requests and their
 // asynchronous work. It enqueues tasks; the Runner executes them.
 type Service struct {
-	connections ConnectionReader
+	connections Connections
 	db          *gorm.DB
 	tasks       Enqueuer
 	inspector   Canceller
@@ -98,7 +100,7 @@ type Service struct {
 }
 
 // NewService returns the Firemon service.
-func NewService(db *gorm.DB, tasks Enqueuer, inspector Canceller, devices DeviceReader, connections ConnectionReader, cfg Config) *Service {
+func NewService(db *gorm.DB, tasks Enqueuer, inspector Canceller, devices DeviceReader, connections Connections, cfg Config) *Service {
 	return &Service{db: db, tasks: tasks, inspector: inspector, devices: devices, connections: connections, cfg: cfg.withDefaults(), now: time.Now}
 }
 

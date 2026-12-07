@@ -92,12 +92,13 @@ type Resolver interface {
 
 // Service manages deployments.
 type Service struct {
-	db        *gorm.DB
-	tasks     *asynq.Client
-	inspector *asynq.Inspector
-	resolver  Resolver
-	cfg       Config
-	now       func() time.Time
+	reviewKind ManagedKind // immutable constraint for a domain review handler
+	db         *gorm.DB
+	tasks      *asynq.Client
+	inspector  *asynq.Inspector
+	resolver   Resolver
+	cfg        Config
+	now        func() time.Time
 }
 
 // NewService returns the deployment service.
@@ -118,7 +119,7 @@ func (s *Service) Options() map[string]any {
 
 // List returns one page of deployments, newest first.
 func (s *Service) List(ctx context.Context, actor int64, f Filter) (page.Result[Deployment], error) {
-	q := s.db.WithContext(ctx).Model(&Deployment{})
+	q := s.reviewRows(s.db.WithContext(ctx)).Model(&Deployment{})
 	if f.Keyword != "" {
 		q = q.Where("title ILIKE ?", database.Like(f.Keyword))
 	}
@@ -169,7 +170,12 @@ func (s *Service) TargetReference(ctx context.Context, deviceID, targetID int64)
 func (s *Service) Target(ctx context.Context, deploymentID, targetID int64) (TargetDetail, error) {
 	var out TargetDetail
 	db := s.db.WithContext(ctx)
-	err := db.Take(&out.Target, "id = ? AND deployment_id = ?", targetID, deploymentID).Error
+	target := db.Where("id = ? AND deployment_id = ?", targetID, deploymentID)
+	if s.reviewKind != "" {
+		parents := s.reviewRows(db).Model(&Deployment{}).Select("id")
+		target = target.Where("deployment_id IN (?)", parents)
+	}
+	err := target.Take(&out.Target).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return TargetDetail{}, ErrTargetNotFound
 	}
@@ -269,6 +275,11 @@ func (s *Service) Update(ctx context.Context, actor, id int64, in Input) (Deploy
 // Execute queues a draft or scheduled deployment now.
 func (s *Service) Execute(ctx context.Context, actor, id, version int64) error {
 	if !s.Enabled() {
+		if s.reviewKind != "" {
+			if _, err := s.load(s.db.WithContext(ctx).Select("id"), id); err != nil {
+				return err
+			}
+		}
 		return ErrDisabled
 	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -426,9 +437,16 @@ func (s *Service) prepare(ctx context.Context, in []TargetInput, tpl *Template) 
 	return out, nil
 }
 
+func (s *Service) reviewRows(db *gorm.DB) *gorm.DB {
+	if s.reviewKind != "" {
+		return db.Where("template_id = ?", s.reviewKind)
+	}
+	return db
+}
+
 func (s *Service) load(db *gorm.DB, id int64) (Deployment, error) {
 	var d Deployment
-	err := db.Take(&d, id).Error
+	err := s.reviewRows(db).Take(&d, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Deployment{}, ErrNotFound
 	}

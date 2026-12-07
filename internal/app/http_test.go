@@ -60,6 +60,24 @@ func (c *client) do(method, path string, body any) (int, envelope) {
 	return rec.Code, env
 }
 
+func expectEndpoint(c *client, status int, method, path string, body any) envelope {
+	c.t.Helper()
+	got, env := c.do(method, path, body)
+	if got != status || env.Code != status {
+		c.t.Fatalf("%s %s = %d %+v, want %d", method, path, got, env, status)
+	}
+	return env
+}
+
+func responseData[T any](t *testing.T, env envelope) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(env.Data, &value); err != nil {
+		t.Fatalf("decode response %s: %v", env.Data, err)
+	}
+	return value
+}
+
 func (c *client) login(username, password string) {
 	c.t.Helper()
 	status, env := c.do(http.MethodPost, "/api/v1/session", map[string]string{"username": username, "password": password})
@@ -75,7 +93,7 @@ func (c *client) login(username, password string) {
 	c.token = tok.Token
 }
 
-func newApp(t *testing.T) (http.Handler, *gorm.DB) {
+func newApp(t *testing.T, options ...func(*config.Config)) (http.Handler, *gorm.DB) {
 	t.Helper()
 	db, url := dbtest.NewWithURL(t)
 	addr := os.Getenv(envRedis)
@@ -100,6 +118,9 @@ func newApp(t *testing.T) (http.Handler, *gorm.DB) {
 		Device:   config.Device{HostKeyPolicy: "strict"},
 		Deploy:   config.Deploy{TargetTimeout: time.Minute, MaxTargets: 10, MaxScriptBytes: 1024},
 		Firemon:  config.Firemon{SnapshotDir: t.TempDir()},
+	}
+	for _, apply := range options {
+		apply(&cfg)
 	}
 	a, err := app.New(t.Context(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {

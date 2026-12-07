@@ -47,7 +47,9 @@ resubmitted by the Firemon recovery task under the new task names.
 ```sh
 make check                                         # the delivery gate
 MOTOR_TEST_DATABASE_URL=postgres://… go test ./... # include PostgreSQL integration tests
-MOTOR_TEST_REDIS_ADDR=localhost:6379 …              # also run the HTTP end-to-end tests (flushes Redis DB 15)
+MOTOR_TEST_REDIS_ADDR=localhost:6379 …              # also run the HTTP and managed execution tests (dedicated test Redis)
 ```
+
+The HTTP suite flushes Redis DB 15. The FireMon managed-execution test uses DB 14, consumes its own queued messages, and checks per-command receipts against a simulated PAN-OS session.
 
 Read `AGENTS.md` and `docs/conventions.md` before changing code.

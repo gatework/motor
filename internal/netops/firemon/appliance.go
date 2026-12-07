@@ -239,6 +239,24 @@ func (s *Service) Appliance(ctx context.Context, id int64) (ApplianceView, error
 	return views[0], nil
 }
 
+// ApplianceConnection returns the effective connection of this appliance's inventory device.
+func (s *Service) ApplianceConnection(ctx context.Context, id int64) (access.Connection, error) {
+	a, err := s.appliance(ctx, s.db, id)
+	if err != nil {
+		return access.Connection{}, err
+	}
+	return s.connections.Effective(ctx, a.DeviceID)
+}
+
+// SetApplianceConnection writes a versioned override for this appliance's inventory device.
+func (s *Service) SetApplianceConnection(ctx context.Context, actor, id int64, in access.ConnectionInput) (access.Connection, error) {
+	a, err := s.appliance(ctx, s.db, id)
+	if err != nil {
+		return access.Connection{}, err
+	}
+	return s.connections.Set(ctx, actor, a.DeviceID, in)
+}
+
 func (s *Service) appliance(ctx context.Context, db *gorm.DB, id int64) (Appliance, error) {
 	var a Appliance
 	if err := db.WithContext(ctx).Take(&a, id).Error; err != nil {

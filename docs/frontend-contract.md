@@ -6,7 +6,7 @@ apply everywhere.
 
 ## Network operations
 
-Network requests use `/api/v1/netops`. Session, IAM, system and jobs are mounted under `/api/v1`. The OpenAPI document in `docs/netops.openapi.yaml` describes the cross-domain activity feed, configuration comparison and raw-script approval.
+Network requests use `/api/v1/netops`. Session, IAM, system and jobs are mounted under `/api/v1`. The OpenAPI document in `docs/netops.openapi.yaml` describes the cross-domain activity feed, configuration comparison, approval and the FireMon console.
 
 ## Shared response conventions
 
@@ -85,3 +85,11 @@ The login form sends `{username, password, captchaId, captcha}`.
 | Fabric | `segments[].consistent` is true, false or null. Use per-device completeness to identify the leaf requiring collection. `changeKinds` advertises supported increments and blocking reasons. Findings are paginated and can be anchored to an assessment or a finding. |
 | Firewall inventory | `GET firemon/appliances` already contains device, connection and member summaries. Use the appliance ID for onboarding and the device ID for inventory links. `includeArchived=true` enables historical instance search. `POST appliances/onboard` returns clusters and instance IDs. A subsequent `POST collections` requires collect permission and its own request key. |
 | Firewall review | `activeApplianceId=0` means unconfirmed. The representative changes through a versioned `switchover`, independent of observed roles. `policyContextId` identifies common domain/scope. `latestSnapshot`, `lastObservedAt`, `currentSnapshotId`, `basisUsable` and `basisReason` distinguish recent observation from usable evidence. Archive and lifecycle report links use the original instance, snapshot and job IDs. |
+
+## FireMon console
+
+Use `/api/v1/netops/firemon` for the complete firewall workflow. Look up physical connection settings by appliance ID at `GET appliances/:id/connection`. The result includes the mapped inventory device ID, connection version and separate read/write readiness. `PUT` accepts `{version,profile,protocol,port}`. Both routes require FireMon list permission. Read requires device query permission and write requires device connection permission.
+
+Create a managed deployment with `POST drafts/:id/deployments` and the reviewed `{version,instanceId,requestKey,title}`. The source must still be verified. `GET deployments/options` publishes the execution switch. The list accepts `keyword`, `status`, `mine`, `pageIndex` and `pageSize`. It counts and pages only `firemon-policy` deployments. All review endpoints require `network:firemon:list` and the corresponding deployment permission.
+
+Open `GET deployments/:id` for targets, events, current version and approval. Open `GET deployments/:id/targets/:targetId` for command receipts. `PUT deployments/:id/approval` binds an independent approval to a specific version and RFC 3339 time window. `POST deployments/:id/execute` requires the resulting version. `POST deployments/:id/cancel` accepts an empty body. A deployment from another resource returns 404, as does a target belonging to a different deployment. To prepare a new attempt, return to the source draft for review.
