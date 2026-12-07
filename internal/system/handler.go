@@ -2,6 +2,7 @@ package system
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"time"
 
@@ -21,17 +22,18 @@ type Route struct {
 
 // Handler serves system administration.
 type Handler struct {
-	dictionaries *Dictionaries
-	settings     *Settings
-	audit        *Audit
-	host         *Host
-	routes       func() []Route
+	isAdministrator func(context.Context, int64) (bool, error)
+	dictionaries    *Dictionaries
+	settings        *Settings
+	audit           *Audit
+	host            *Host
+	routes          func() []Route
 }
 
 // NewHandler returns the system handler. routes lists the mounted
 // endpoints when the catalogue is requested.
-func NewHandler(d *Dictionaries, s *Settings, a *Audit, h *Host, routes func() []Route) *Handler {
-	return &Handler{dictionaries: d, settings: s, audit: a, host: h, routes: routes}
+func NewHandler(d *Dictionaries, s *Settings, a *Audit, h *Host, routes func() []Route, isAdministrator func(context.Context, int64) (bool, error)) *Handler {
+	return &Handler{dictionaries: d, settings: s, audit: a, host: h, routes: routes, isAdministrator: isAdministrator}
 }
 
 // Register mounts the public routes on public and the guarded ones on authed.
@@ -202,6 +204,15 @@ type pruneRequest struct {
 }
 
 func (h *Handler) prune(c *gin.Context) {
+	allowed, err := h.isAdministrator(c.Request.Context(), auth.Actor(c))
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	if !allowed {
+		httpx.Fail(c, apperr.ErrForbidden)
+		return
+	}
 	var req pruneRequest
 	if err := httpx.BindQuery(c, &req); err != nil {
 		httpx.Fail(c, err)

@@ -16,15 +16,18 @@ import (
 
 // PolicyContext holds operator-owned scope across all members of one policy namespace.
 type PolicyContext struct {
-	ID                int64
-	ClusterID         *int64
-	Context           string
-	DomainID          int64
-	ProtectedZones    pq.StringArray  `gorm:"type:text[]"`
-	ProtectedNetworks pq.StringArray  `gorm:"type:text[]"`
-	ZoneBindings      json.RawMessage `gorm:"default:'{}'"`
-	NeedsReview       bool
-	Version           int64
+	ZoneNotes          json.RawMessage `gorm:"default:'{}'"`
+	ExplicitProtection bool            `json:"-"`
+	ZoneExclusions     json.RawMessage `gorm:"default:'{}'"`
+	ID                 int64
+	ClusterID          *int64
+	Context            string
+	DomainID           int64
+	ProtectedZones     pq.StringArray  `gorm:"type:text[]"`
+	ProtectedNetworks  pq.StringArray  `gorm:"type:text[]"`
+	ZoneBindings       json.RawMessage `gorm:"default:'{}'"`
+	NeedsReview        bool
+	Version            int64
 }
 
 // TableName implements gorm's tabler.
@@ -60,6 +63,7 @@ func insertMember(tx *gorm.DB, inst *Instance, requestedDomain int64) error {
 			return ErrClusterDomain
 		}
 	}
+	inst.ZoneNotes, inst.ExplicitProtection, inst.ZoneExclusions = p.ZoneNotes, p.ExplicitProtection, p.ZoneExclusions
 	inst.PolicyContextID, inst.DomainID = p.ID, p.DomainID
 	inst.ProtectedZones, inst.ProtectedNetworks, inst.ZoneBindings = p.ProtectedZones, p.ProtectedNetworks, p.ZoneBindings
 	if err := tx.Create(inst).Error; err != nil {
@@ -71,7 +75,7 @@ func insertMember(tx *gorm.DB, inst *Instance, requestedDomain int64) error {
 // editContext serializes member arrivals and scope changes on the policy context.
 // It validates the caller's member version and updates the live member projections
 // together. Retired rows keep the last settings that applied to their evidence.
-func (s *Service) editContext(ctx context.Context, inst Instance, actor, version int64, scope map[string]any, name *string) error {
+func (s *Service) editContext(ctx context.Context, inst Instance, actor, version int64, scope map[string]any, name *string, routes *ownershipRoutesInput) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := lockIdleCluster(tx, inst.ClusterID); err != nil {
 			return err
@@ -92,6 +96,11 @@ func (s *Service) editContext(ctx context.Context, inst Instance, actor, version
 		}
 		if p.NeedsReview && name != nil {
 			return ErrScopeReview
+		}
+		if routes != nil {
+			if err := updateOwnershipRoutes(tx, current.DomainID, *routes); err != nil {
+				return err
+			}
 		}
 		projection := maps.Clone(scope)
 		if p.NeedsReview {

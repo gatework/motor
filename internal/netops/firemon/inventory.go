@@ -3,7 +3,9 @@ package firemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -73,34 +75,43 @@ type InstanceFilter struct {
 // Settings is an instance's protection scope: the zones and networks whose
 // policy hits matter to queries. Empty means everything is in scope.
 type Settings struct {
-	ZoneBindings      map[string][]string `json:"zoneBindings" binding:"max=200,dive,keys,required,max=200,endkeys,max=100,dive,required,max=100"`
-	ProtectedZones    []string            `json:"protectedZones" binding:"max=200,dive,max=200"`
-	ProtectedNetworks []string            `json:"protectedNetworks" binding:"max=1000,dive,max=100"`
-	Version           int64               `json:"version" binding:"required,gt=0"`
+	SnapshotID         int64                 `json:"snapshotId,omitempty" binding:"omitempty,gt=0"`
+	ExplicitProtection *bool                 `json:"explicitProtection,omitempty"`
+	ZoneNotes          map[string]string     `json:"zoneNotes,omitempty" binding:"max=200,dive,keys,required,max=200,endkeys,max=200"`
+	DomainRoutes       *ownershipRoutesInput `json:"domainRoutes,omitempty"`
+	ZoneExclusions     map[string][]string   `json:"zoneExclusions" binding:"max=200,dive,keys,required,max=200,endkeys,max=100,dive,required,max=100"`
+	ZoneBindings       map[string][]string   `json:"zoneBindings" binding:"max=200,dive,keys,required,max=200,endkeys,max=100,dive,required,max=100"`
+	ProtectedZones     []string              `json:"protectedZones" binding:"max=200,dive,max=200"`
+	ProtectedNetworks  []string              `json:"protectedNetworks" binding:"max=1000,dive,max=100"`
+	Version            int64                 `json:"version" binding:"required,gt=0"`
 }
 
 // ZoneCoverage is one zone of the current snapshot.
 type ZoneCoverage struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Networks      []string `json:"networks"`
-	BoundNetworks []string `json:"boundNetworks"`
-	Protected     bool     `json:"protected"`
+	ExcludedNetworks   []string `json:"excludedNetworks"`
+	ConfiguredNetworks []string `json:"configuredNetworks"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Networks           []string `json:"networks"`
+	BoundNetworks      []string `json:"boundNetworks"`
+	Protected          bool     `json:"protected"`
 }
 
 // Coverage is what an instance protects according to its settings and
 // current snapshot. Origin is networks, zones, all (no settings) or none
 // (no snapshot).
 type Coverage struct {
-	InstanceID        int64          `json:"instanceId"`
-	SnapshotID        *int64         `json:"snapshotId"`
-	Complete          bool           `json:"complete"`
-	Origin            string         `json:"origin"`
-	Networks          []string       `json:"networks"`
-	ProtectedZones    []string       `json:"protectedZones"`
-	ProtectedNetworks []string       `json:"protectedNetworks"`
-	Zones             []ZoneCoverage `json:"zones"`
-	Version           int64          `json:"version"`
+	ExplicitProtection bool              `json:"explicitProtection"`
+	ZoneNotes          map[string]string `json:"zoneNotes"`
+	InstanceID         int64             `json:"instanceId"`
+	SnapshotID         *int64            `json:"snapshotId"`
+	Complete           bool              `json:"complete"`
+	Origin             string            `json:"origin"`
+	Networks           []string          `json:"networks"`
+	ProtectedZones     []string          `json:"protectedZones"`
+	ProtectedNetworks  []string          `json:"protectedNetworks"`
+	Zones              []ZoneCoverage    `json:"zones"`
+	Version            int64             `json:"version"`
 }
 
 // Domains lists every domain, the default first.
@@ -320,7 +331,7 @@ func (s *Service) UpdateInstance(ctx context.Context, actor, id int64, in Instan
 		return Instance{}, err
 	}
 	name := strings.TrimSpace(in.Name)
-	if err := s.editContext(ctx, cur, actor, in.Version, map[string]any{"domain_id": in.DomainID}, &name); err != nil {
+	if err := s.editContext(ctx, cur, actor, in.Version, map[string]any{"domain_id": in.DomainID}, &name, nil); err != nil {
 		return Instance{}, err
 	}
 	return s.instance(ctx, s.db, id)
@@ -358,38 +369,39 @@ func (s *Service) SaveSettings(ctx context.Context, actor, id int64, in Settings
 	if err != nil {
 		return Coverage{}, err
 	}
+	if in.SnapshotID != 0 && (inst.CurrentSnapshotID == nil || in.SnapshotID != *inst.CurrentSnapshotID) {
+		return Coverage{}, ErrConflict
+	}
 	networks, err := normalizeNetworks(in.ProtectedNetworks)
 	if err != nil {
 		return Coverage{}, err
 	}
 	zones := uniqueSorted(in.ProtectedZones)
-	bindings := storedBindings(inst)
-	if in.ZoneBindings != nil {
-		bindings, err = normalizeZoneBindings(in.ZoneBindings)
-		if err != nil {
-			return Coverage{}, err
-		}
+	bindings, err := zoneChanges(in.ZoneBindings, inst.ZoneBindings)
+	if err != nil {
+		return Coverage{}, err
 	}
-	if len(zones) > 0 || len(bindings) > 0 {
-		snap, err := s.currentSnapshot(ctx, inst)
-		if err != nil || snap == nil {
-			return Coverage{}, ErrZoneUnknown
-		}
-		known := zoneNetworks(*snap)
-		for z := range bindings {
-			if _, ok := known[z]; !ok {
-				return Coverage{}, ErrZoneUnknown
-			}
-		}
-		for _, z := range zones {
-			if _, ok := known[z]; !ok {
-				return Coverage{}, ErrZoneUnknown.WithMessage("当前快照中没有安全域 " + z)
-			}
-		}
+	exclusions, err := zoneChanges(in.ZoneExclusions, inst.ZoneExclusions)
+	if err != nil {
+		return Coverage{}, err
 	}
-	if err := s.editContext(ctx, inst, actor, in.Version, map[string]any{
-		"zone_bindings": mustJSON(bindings), "protected_zones": pq.StringArray(zones), "protected_networks": pq.StringArray(networks),
-	}, nil); err != nil {
+	used := slices.Clone(zones)
+	used = slices.AppendSeq(used, maps.Keys(in.ZoneNotes))
+	used = slices.AppendSeq(used, maps.Keys(bindings))
+	used = slices.AppendSeq(used, maps.Keys(exclusions))
+	if err := s.validateSettingsZones(ctx, inst, uniqueSorted(used)); err != nil {
+		return Coverage{}, err
+	}
+	updates := map[string]any{
+		"zone_exclusions": mustJSON(exclusions), "zone_bindings": mustJSON(bindings), "protected_zones": pq.StringArray(zones), "protected_networks": pq.StringArray(networks),
+	}
+	if in.ExplicitProtection != nil {
+		updates["explicit_protection"] = *in.ExplicitProtection
+	}
+	if in.ZoneNotes != nil {
+		updates["zone_notes"] = mustJSON(in.ZoneNotes)
+	}
+	if err := s.editContext(ctx, inst, actor, in.Version, updates, nil, in.DomainRoutes); err != nil {
 		return Coverage{}, err
 	}
 	return s.Coverage(ctx, id)
@@ -406,8 +418,14 @@ func (s *Service) Coverage(ctx context.Context, id int64) (Coverage, error) {
 		return Coverage{}, err
 	}
 	out := Coverage{
+		ExplicitProtection: inst.ExplicitProtection, ZoneNotes: map[string]string{},
 		InstanceID: id, Origin: "none", Networks: []string{}, Zones: []ZoneCoverage{}, Version: inst.Version,
 		ProtectedZones: nonNilSlice(inst.ProtectedZones), ProtectedNetworks: nonNilSlice(inst.ProtectedNetworks),
+	}
+	if len(inst.ZoneNotes) != 0 {
+		if err := json.Unmarshal(inst.ZoneNotes, &out.ZoneNotes); err != nil {
+			return Coverage{}, fmt.Errorf("firemon: read zone notes: %w", err)
+		}
 	}
 	if snap == nil {
 		return out, nil
@@ -419,8 +437,10 @@ func (s *Service) Coverage(ctx context.Context, id int64) (Coverage, error) {
 	}
 	sc := newScope(inst, *snap)
 	bindings := storedBindings(inst)
+	configured := zoneNetworks(*snap)
+	excluded := zoneRanges(inst.ZoneExclusions)
 	for zid, nets := range effectiveZoneNetworks(inst, *snap) {
-		out.Zones = append(out.Zones, ZoneCoverage{ID: zid, Name: cmp.Or(names[zid], zid), Networks: nonNilSlice(nets), BoundNetworks: nonNilSlice(bindings[zid]), Protected: sc.zones[zid]})
+		out.Zones = append(out.Zones, ZoneCoverage{ConfiguredNetworks: nonNilSlice(configured[zid]), ExcludedNetworks: nonNilSlice(excluded[zid]), ID: zid, Name: cmp.Or(names[zid], zid), Networks: nonNilSlice(nets), BoundNetworks: nonNilSlice(bindings[zid]), Protected: sc.zones[zid]})
 	}
 	slices.SortFunc(out.Zones, func(a, b ZoneCoverage) int { return strings.Compare(a.ID, b.ID) })
 	out.Origin, out.Networks = sc.origin, formatRanges(sc.networks.Ranges())

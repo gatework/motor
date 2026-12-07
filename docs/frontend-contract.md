@@ -51,8 +51,7 @@ The login form sends `{username, password, captchaId, captcha}`.
   sends `permissions: string[]` (keys) with the role; no menu IDs.
 - For a metadata edit, omit `permissions` from `PUT roles/:id` to preserve the latest grants. Passing an array still replaces grants and an empty array clears them. The permission editor uses `PUT roles/:id/permissions` with the selected keys.
 - A user holds several roles: `roleIds: number[]`.
-- Menus no longer come from the backend at all; motor-ui already defines
-  them. Department data scope is gone.
+- `GET navigation` returns the published system and audit menu filtered to the current account. Motor UI resolves the returned page keys against its registered routes. The menu editor reads `GET navigation/config` and `GET navigation/defaults`. Publish with `PUT navigation/config` or restore the defaults with `POST navigation/reset`, using the version last read. Access to the editor requires `system:menu:list` and publishing requires `system:menu:edit`. Menu visibility and API permission checks are independent.
 
 ## Jobs
 
@@ -93,4 +92,37 @@ Use `/api/v1/netops/firemon` for the complete firewall workflow. Look up physica
 
 Create a managed deployment with `POST drafts/:id/deployments` and the reviewed `{version,instanceId,requestKey,title}`. The source must still be verified. `GET deployments/options` publishes the execution switch. The list accepts `keyword`, `status`, `mine`, `pageIndex` and `pageSize`. It counts and pages only `firemon-policy` deployments. All review endpoints require `network:firemon:list` and the corresponding deployment permission.
 
-Open `GET deployments/:id` for targets, events, current version and approval. Open `GET deployments/:id/targets/:targetId` for command receipts. `PUT deployments/:id/approval` binds an independent approval to a specific version and RFC 3339 time window. `POST deployments/:id/execute` requires the resulting version. `POST deployments/:id/cancel` accepts an empty body. A deployment from another resource returns 404, as does a target belonging to a different deployment. To prepare a new attempt, return to the source draft for review.
+Open `GET deployments/:id` for targets, events, current version and approval. Open `GET deployments/:id/targets/:targetId` for command receipts. `PUT deployments/:id/approval` binds an independent approval to a specific version and RFC 3339 time window. `POST deployments/:id/execute` requires the resulting version. `POST deployments/:id/cancel` accepts an empty body. A deployment from another resource returns 404, as does a target belonging to a different deployment. To prepare a new attempt, return to the source draft for review. A FireMon draft can be prepared while execution is disabled. The batch submission may include `batchId`, `rowKey`, and `sourceOrderId`. The server verifies the source, ownership and design. Plans which modify existing rules require `acceptModifications: true`. `GET deployments/workspace` pages the reviewed evidence and events. Approve can include a comment. Independent reviewers may return an unapproved version with `POST deployments/:id/return` and `{version,reason}`. For a pre-write failure, `POST deployments/:id/retry` accepts `{version,requestKey}` and revalidates the design to create a separate draft. `POST deployments/:id/reconcile` accepts `{version}` and checks a later collection from the current device against the approved result fingerprint. Device quarantine has its own release process.
+
+## Account recovery and audit cleanup
+
+The public `GET /api/v1/password-recovery/options` returns `enabled`. When
+enabled, `POST /api/v1/password-recovery/requests` accepts `{email}` and
+returns `{cooldownSeconds}` irrespective of account existence. A worker sends
+the link only for a unique registered mailbox on an active account. The link
+carries its credential in the URL fragment of `/user/reset-password`. Opening the form sends `{token}` to `POST /api/v1/password-recovery/validate`. Submit
+`{token,password}` to `POST /api/v1/password-recovery/reset`. It expires after
+15 minutes. A successful reset invalidates other sessions, pending sign-in
+challenges, and previous recovery links. MFA remains enrolled. When email
+delivery is disabled, present the administrator-assisted reset workflow.
+
+Updating one's own registered mailbox through `PUT /me/profile` also requires
+`currentPassword`. An administrator editing another user's mailbox requires
+both `system:user:edit` and `system:user:reset`. `GET /me` exposes a boolean
+`isAdministrator` derived from membership in the active built-in admin role.
+Manual audit cleanup through `DELETE /audit` additionally requires this
+membership and `system:audit:remove`.
+
+## FireMon console
+
+The following paths are relative to `/api/v1/netops/firemon`.
+
+Older snapshots keep their original object identifiers, references and archived configuration. When a historical parser differs, native lines matched to the verified source have `resolution: native-only`. To prepare a new design on such a device, import the original configuration file against the current snapshot. Motor publishes a new model revision, retains the historical snapshot and preserves the prior observation time when the import contains the same bytes and supplies no new capture time.
+
+| Page operation | Motor contract |
+| --- | --- |
+| Preview a device configuration, then publish it | `POST instances/:id/import-preview` parses the upload and returns `baseSnapshotId`. Pass that value as `expectedSnapshotId` to `POST instances/:id/imports` to create the job. The configuration drawer reads the published source from `GET snapshots/:id/source`. |
+| Inspect device collection and configure its schedule | `GET configuration-overview`, `GET collection-records` and `GET collection-schedules` supply the device workbench. `PUT instances/:id/collection-schedule` saves the reviewed plan. `POST collections/:id/retry` retries the selected failed target. |
+| Inspect objects, native evidence and references | `GET snapshots/:id/objects/:kind` supplies the catalogue. `GET snapshots/:id/relations` supplies the reference graph for that same snapshot. Query permission controls access to configuration evidence. |
+| Save reviewed zone ownership | `PUT domains/:id/ownership-routes` commits the staged changes together. Analysis results carry their snapshot and ownership basis. |
+| Review risk and grant a time-limited exception | `POST snapshots/:id/risk-reviews` saves an immutable review. `GET snapshots/:id/governance` supports an optional `at` query for historical review. Use `PUT snapshots/:id/risk-settings`, `POST snapshots/:id/risk-exceptions` and `POST risk-exceptions/:id/revoke` for changes to controls and exceptions. |

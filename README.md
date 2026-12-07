@@ -3,6 +3,12 @@
 Backend of motor, a network-operations platform. Go, gin, GORM on
 PostgreSQL, Casbin, asynq on Redis.
 
+## Upgrade to v0.3.0
+
+Pair this API with motor-ui v0.3.0. Back up PostgreSQL and the configured snapshot archive, stop the API and workers, then run `motor migrate up` and `motor seed` with the existing settings. The upgrade from v0.2.0 applies migrations 29–36. Restart the API and workers and check `/readyz` before serving the new frontend.
+
+Keep `MOTOR_FIREMON_SNAPSHOT_DIR` pointed at the existing archive. Snapshots made with model 15 can be browsed. To use their source for new designs, preview and import the original configuration against the current snapshot with model 16. Configure the console origin and SMTP relay on both the API and workers to enable password recovery.
+
 ## Run
 
 ```sh
@@ -47,9 +53,7 @@ resubmitted by the Firemon recovery task under the new task names.
 ```sh
 make check                                         # the delivery gate
 MOTOR_TEST_DATABASE_URL=postgres://… go test ./... # include PostgreSQL integration tests
-MOTOR_TEST_REDIS_ADDR=localhost:6379 …              # also run the HTTP and managed execution tests (dedicated test Redis)
+MOTOR_TEST_REDIS_ADDR=localhost:6379 …              # also run the HTTP end-to-end tests (flushes Redis DB 15)
 ```
-
-The HTTP suite flushes Redis DB 15. The FireMon managed-execution test uses DB 14, consumes its own queued messages, and checks per-command receipts against a simulated PAN-OS session.
 
 Read `AGENTS.md` and `docs/conventions.md` before changing code.

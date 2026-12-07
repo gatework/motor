@@ -6,7 +6,7 @@ require (
 	github.com/casbin/casbin/v3 v3.11.0
 	github.com/gatework/expect v0.7.0
 	github.com/gatework/fabric v0.21.1
-	github.com/gatework/firemon v0.23.0
+	github.com/gatework/firemon v0.24.0
 	github.com/gatework/go-netdisco v0.1.2
 	github.com/gatework/go-zabbix v0.5.0
 	github.com/gatework/net-connector v0.21.0
@@ -17,6 +17,7 @@ require (
 	github.com/go-redis/redis_rate/v10 v10.0.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/go-cmp v0.7.0
+	github.com/google/uuid v1.6.0
 	github.com/hibiken/asynq v0.26.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/lib/pq v1.12.3
@@ -63,7 +64,6 @@ require (
 	github.com/gofrs/flock v0.13.2 // indirect
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 // indirect
 	github.com/google/renameio/v2 v2.0.2 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect

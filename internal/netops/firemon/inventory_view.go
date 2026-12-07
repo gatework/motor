@@ -129,7 +129,7 @@ func basisReason(i Instance, snap Snapshot, disputed bool) string {
 		return "scope_needs_review"
 	case i.CurrentSnapshotID == nil || !snap.Complete:
 		return "no_complete_snapshot"
-	case snap.ParserVersion != parserVersion():
+	case !snap.usesCurrentParser():
 		return "parser_version_changed"
 	case i.LastIncompleteCaptureAt != nil && (i.BasisObservedAt == nil || !i.LastIncompleteCaptureAt.Before(*i.BasisObservedAt)):
 		return "latest_capture_incomplete"

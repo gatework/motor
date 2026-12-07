@@ -8,6 +8,7 @@ type Status string
 // Deployment statuses. Draft and scheduled can be edited; queued and later
 // cannot.
 const (
+	StatusReturned        Status = "returned"
 	StatusDraft           Status = "draft"
 	StatusScheduled       Status = "scheduled"
 	StatusQueued          Status = "queued"
@@ -44,6 +45,7 @@ type Deployment struct {
 	ApprovedBy      *int64     `json:"approvedBy"`
 	WindowStart     *time.Time `json:"windowStart"`
 	WindowEnd       *time.Time `json:"windowEnd"`
+	SourceOrderID   *int64     `json:"sourceOrderId,omitempty"`
 	RetryOfID       *int64     `json:"retryOfId"`
 	ScheduledAt     *time.Time `json:"scheduledAt"`
 	StartedAt       *time.Time `json:"startedAt"`

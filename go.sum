@@ -53,8 +53,8 @@ github.com/gatework/expect v0.7.0 h1:pNjDzmj1Hbg8ktX4orXgwlytLw8i2kDyruFtckVbKvA
 github.com/gatework/expect v0.7.0/go.mod h1:bmoo81yNGuZ5ttlywLx5xUad51hdCRG9RO9Jc1Q7LDU=
 github.com/gatework/fabric v0.21.1 h1:SxfpHUt7DksVlOZg2TQJ8lRDOEpk+OKNn/7omXiRAI4=
 github.com/gatework/fabric v0.21.1/go.mod h1:hvz7plTyXfmHgG8OC7sl6SD8u/ONo7HRs9BB4I4WDHM=
-github.com/gatework/firemon v0.23.0 h1:RRgemzrEXC0+zHyJJcZQLU8IOVxP6RrpfecEebH7cqs=
-github.com/gatework/firemon v0.23.0/go.mod h1:AhNkgT7Q547Gu1phwjQP2VADUeSnqTTCkjyBAyy+178=
+github.com/gatework/firemon v0.24.0 h1:q2nXCSzq1h0dRBzHWJygljzTohhCDrNH7t9rxL4fSUg=
+github.com/gatework/firemon v0.24.0/go.mod h1:AhNkgT7Q547Gu1phwjQP2VADUeSnqTTCkjyBAyy+178=
 github.com/gatework/go-netdisco v0.1.2 h1:jk3ZL7xdWQBbl0xfJrkdXXOgPahIB55r7L70xFlwlC4=
 github.com/gatework/go-netdisco v0.1.2/go.mod h1:ybTnV5LsPLqUNfSVQVxbpf0PnxynFqJNVanF1tVmGwQ=
 github.com/gatework/go-zabbix v0.5.0 h1:VY8JNzsqQB8bZ6+SUeAv+jiDvzYiWhH9McDVEv43AIE=

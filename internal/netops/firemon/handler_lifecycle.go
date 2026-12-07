@@ -19,22 +19,35 @@ func (h *Handler) registerLifecycle(r gin.IRoutes, z *authz.Guard) {
 }
 
 func (h *Handler) lifecycleJobs(c *gin.Context) {
+	type query struct {
+		page.Query
+		Kind string `form:"kind" binding:"omitempty,oneof=convergence cleanup migration"`
+	}
 	actor := auth.Actor(c)
-	byIDQuery(c, func(ctx context.Context, id int64, q page.Query) (page.Result[LifecycleJob], error) {
-		return h.svc.LifecycleJobs(ctx, actor, id, q)
+	byIDQuery(c, func(ctx context.Context, id int64, q query) (page.Result[LifecycleJob], error) {
+		return h.svc.lifecycleJobs(ctx, actor, id, q.Query, q.Kind)
 	})
 }
 
 func (h *Handler) createLifecycle(c *gin.Context) {
 	actor := auth.Actor(c)
 	withBody(c, func(ctx context.Context, id int64, in LifecycleInput) (LifecycleJob, error) {
+		if in.Kind == lifecycleRisk {
+			return LifecycleJob{}, errLifecycleInput
+		}
 		return h.svc.CreateLifecycleJob(ctx, actor, id, in)
 	})
 }
 
 func (h *Handler) lifecycleJob(c *gin.Context) {
 	actor := auth.Actor(c)
-	byID(c, func(ctx context.Context, id int64) (LifecycleJob, error) { return h.svc.LifecycleJob(ctx, actor, id) })
+	byID(c, func(ctx context.Context, id int64) (LifecycleJob, error) {
+		job, err := h.svc.LifecycleJob(ctx, actor, id)
+		if err == nil && job.Kind == lifecycleRisk {
+			return LifecycleJob{}, errLifecycleNotFound
+		}
+		return job, err
+	})
 }
 
 func (h *Handler) cancelLifecycleJob(c *gin.Context) {

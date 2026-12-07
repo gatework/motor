@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,7 @@ var (
 
 // Approval binds a review to the exact draft revision and execution window.
 type Approval struct {
+	Comment     string    `json:"comment" binding:"max=1000"`
 	Version     int64     `json:"version" binding:"required,gt=0"`
 	WindowStart time.Time `json:"windowStart"`
 	WindowEnd   time.Time `json:"windowEnd"`
@@ -53,7 +55,7 @@ func (s *Service) Approve(ctx context.Context, actor, id int64, in Approval) (De
 		if cur.Version != in.Version {
 			return ErrConflict
 		}
-		if actor == cur.CreatedBy || (cur.UpdatedBy != nil && actor == *cur.UpdatedBy) {
+		if !cur.independentReviewer(actor) {
 			return errSelfApproval
 		}
 		unbounded := cur.Risk == "normal" && in.WindowStart.IsZero() && in.WindowEnd.IsZero()
@@ -76,6 +78,9 @@ func (s *Service) Approve(ctx context.Context, actor, id int64, in Approval) (De
 		if err := database.Affected(res, ErrConflict); err != nil {
 			return err
 		}
+		if comment := strings.TrimSpace(in.Comment); comment != "" {
+			window = strings.TrimSpace(window + "\n" + comment)
+		}
 		if err := addEvent(tx, id, &actor, "approve", window); err != nil {
 			return err
 		}
@@ -89,6 +94,52 @@ func (s *Service) Approve(ctx context.Context, actor, id int64, in Approval) (De
 		return Deployment{}, err
 	}
 	return d, nil
+}
+
+func (d Deployment) independentReviewer(actor int64) bool {
+	return actor != d.CreatedBy && (d.UpdatedBy == nil || actor != *d.UpdatedBy)
+}
+
+// Return closes an unapproved proposal at the reviewed revision. A new
+// submission may refer to this terminal order, preserving the review trail.
+func (s *Service) Return(ctx context.Context, actor, id, version int64, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len([]rune(reason)) > 1000 {
+		return apperr.ErrInvalid.WithMessage("请填写 1 至 1000 字的退回原因")
+	}
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		d, err := s.load(tx.Clauses(clause.Locking{Strength: "UPDATE"}), id)
+		if err != nil {
+			return err
+		}
+		if !d.independentReviewer(actor) {
+			return errSelfApproval
+		}
+		if !d.Editable() || d.ApprovedBy != nil || d.TemplateID != string(ManagedFiremonPolicy) {
+			return ErrNotEditable
+		}
+		if d.Version != version {
+			return ErrConflict
+		}
+		now := s.now()
+		if err := tx.Model(&d).Updates(map[string]any{"status": StatusReturned, "finished_at": now, "updated_at": now, "version": gorm.Expr("version + 1")}).Error; err != nil {
+			return err
+		}
+		return addEvent(tx, id, &actor, "return", reason)
+	})
+}
+
+func (h *Handler) returnOrder(c *gin.Context) {
+	var in struct {
+		Version int64  `json:"version" binding:"required,gt=0"`
+		Reason  string `json:"reason" binding:"required,max=1000"`
+	}
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	httpx.Respond(c, nil, h.svc.Return(c.Request.Context(), auth.Actor(c), id, in.Version, in.Reason))
 }
 
 func (h *Handler) approve(c *gin.Context) {

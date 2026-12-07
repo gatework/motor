@@ -36,6 +36,7 @@ type App struct {
 	issuer   *auth.Issuer
 	uploads  *upload.Store
 
+	recovery *iam.Recovery
 	sessions *iam.Sessions
 	captchas *iam.Captchas
 	iamAdmin *iam.AdminHandler
@@ -75,6 +76,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *App, err 
 	}
 	a.uploads = upload.New(cfg.HTTP.UploadDir, "/uploads", cfg.HTTP.UploadMaxBytes)
 
+	a.recovery = iam.NewRecovery(a.db, a.rdb, tasks, iam.SMTPMailer{Config: cfg.Recovery}, cfg.Recovery.PublicOrigin, cfg.Auth.JWTSecret)
 	a.audit = system.NewAudit(a.db, a.log)
 	a.settings = system.NewSettings(a.db)
 	builtins := job.NewBuiltins(auditPruneBuiltin(a.audit, a.settings))

@@ -44,6 +44,9 @@ const (
 // Collection is an operator's request to log in to, or capture the
 // configuration of, a set of firewall instances.
 type Collection struct {
+	BatchKey        string           `json:"batchKey,omitempty"`
+	RetryOf         *int64           `json:"retryOf,omitempty"`
+	Attempt         int              `json:"attempt" gorm:"default:1"`
 	ID              int64            `json:"id"`
 	Kind            CollectionKind   `json:"kind"`
 	Status          CollectionStatus `json:"status"`

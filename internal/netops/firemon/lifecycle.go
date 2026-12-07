@@ -23,6 +23,7 @@ import (
 const (
 	lifecycleConvergence = "convergence"
 	lifecycleCleanup     = "cleanup"
+	lifecycleRisk        = "risk"
 	lifecycleMigration   = "migration"
 	typeLifecycle        = "firemon:lifecycle"
 )
@@ -44,6 +45,8 @@ type LifecycleJob struct {
 	PayloadHash string          `json:"-"`
 	Input       json.RawMessage `json:"-"`
 	Result      json.RawMessage `json:"result,omitempty"`
+	ReviewID    int64           `json:"reviewId,omitempty" gorm:"-"`
+	FindingIDs  []string        `json:"findingIds,omitempty" gorm:"-"`
 	ErrorCode   string          `json:"errorCode"`
 	CreatedBy   int64           `json:"-"`
 	CreatedAt   time.Time       `json:"createdAt"`
@@ -56,12 +59,13 @@ func (LifecycleJob) TableName() string { return "firemon_lifecycle_jobs" }
 
 // LifecycleInput selects the work to run against the source snapshot.
 type LifecycleInput struct {
-	RequestKey   string          `json:"requestKey" binding:"required,uuid"`
-	Kind         string          `json:"kind" binding:"required,oneof=convergence cleanup migration"`
-	ReviewID     int64           `json:"reviewId"`
-	FindingIDs   []string        `json:"findingIds" binding:"max=1000,dive,required,max=1024"`
-	TargetVendor string          `json:"targetVendor" binding:"omitempty,oneof=hillstone paloalto"`
-	Mapping      migrate.Mapping `json:"mapping"`
+	RequestKey      string          `json:"requestKey" binding:"required,uuid"`
+	Kind            string          `json:"kind" binding:"required,oneof=convergence cleanup migration risk"`
+	ReviewID        int64           `json:"reviewId"`
+	FindingIDs      []string        `json:"findingIds" binding:"max=1000,dive,required,max=1024"`
+	SettingsVersion int64           `json:"settingsVersion,omitempty"`
+	TargetVendor    string          `json:"targetVendor" binding:"omitempty,oneof=hillstone paloalto"`
+	Mapping         migrate.Mapping `json:"mapping"`
 }
 
 type lifecycleResult struct {
@@ -94,13 +98,23 @@ func (s *Service) CreateLifecycleJob(ctx context.Context, actor, snapshotID int6
 	if inst.ArchivedAt != nil {
 		return LifecycleJob{}, ErrArchived
 	}
-	if snap.ParserVersion != parserVersion() {
+	if !snap.usesCurrentParser() {
 		return LifecycleJob{}, errLifecycleInput.WithMessage("此快照使用旧版解析器，请重新导入或采集后发起新审阅")
 	}
 	if !snap.Complete {
 		return LifecycleJob{}, errLifecycleInput
 	}
+	var settings *RiskSettings
 	switch in.Kind {
+	case lifecycleRisk:
+		current, err := riskSettings(s.db.WithContext(ctx), snap.InstanceID)
+		if err != nil {
+			return LifecycleJob{}, err
+		}
+		if current.Version != in.SettingsVersion {
+			return LifecycleJob{}, errRiskBasis
+		}
+		settings = &current
 	case lifecycleConvergence:
 	case lifecycleCleanup:
 		review, err := s.LifecycleJob(ctx, actor, in.ReviewID)
@@ -133,7 +147,7 @@ func (s *Service) CreateLifecycleJob(ctx context.Context, actor, snapshotID int6
 	}
 	job := LifecycleJob{
 		SnapshotID: snapshotID, Kind: in.Kind, Status: JobQueued,
-		RequestKey: in.RequestKey, PayloadHash: hash, Input: mustJSON(in), CreatedBy: actor,
+		RequestKey: in.RequestKey, PayloadHash: hash, Input: mustJSON(riskLifecycleInput{LifecycleInput: in, RiskSettings: settings}), CreatedBy: actor,
 	}
 	if err := s.db.WithContext(ctx).Create(&job).Error; err != nil {
 		if earlier, lookupErr := prior[LifecycleJob](ctx, s.db, actor, in.RequestKey, hash); lookupErr != nil {
@@ -155,8 +169,15 @@ func (s *Service) enqueueLifecycle(ctx context.Context, job LifecycleJob) (Lifec
 
 // LifecycleJobs returns the operator's jobs for the snapshot without their results.
 func (s *Service) LifecycleJobs(ctx context.Context, actor, snapshotID int64, q page.Query) (page.Result[LifecycleJob], error) {
+	return s.lifecycleJobs(ctx, actor, snapshotID, q, "")
+}
+
+func (s *Service) lifecycleJobs(ctx context.Context, actor, snapshotID int64, q page.Query, kind string) (page.Result[LifecycleJob], error) {
 	db := s.db.WithContext(ctx).Model(&LifecycleJob{}).Omit("input", "result").
-		Where("created_by = ? AND snapshot_id = ?", actor, snapshotID).Order("id DESC")
+		Where("created_by = ? AND snapshot_id = ? AND kind <> ?", actor, snapshotID, lifecycleRisk).Order("id DESC")
+	if kind != "" {
+		db = db.Where("kind = ?", kind)
+	}
 	result, err := database.Paginate[LifecycleJob](db, q)
 	if err != nil {
 		return page.Result[LifecycleJob]{}, fmt.Errorf("firemon: list lifecycle jobs: %w", err)
@@ -167,9 +188,17 @@ func (s *Service) LifecycleJobs(ctx context.Context, actor, snapshotID int64, q 
 // LifecycleJob returns one job and its result to its creator.
 func (s *Service) LifecycleJob(ctx context.Context, actor, id int64) (LifecycleJob, error) {
 	var job LifecycleJob
-	if err := s.db.WithContext(ctx).Omit("input").Take(&job, "id = ? AND created_by = ?", id, actor).Error; err != nil {
+	if err := s.db.WithContext(ctx).Take(&job, "id = ? AND created_by = ?", id, actor).Error; err != nil {
 		return LifecycleJob{}, notFound(err, errLifecycleNotFound, "load lifecycle job")
 	}
+	if job.Kind == lifecycleCleanup {
+		var input LifecycleInput
+		if err := json.Unmarshal(job.Input, &input); err != nil {
+			return LifecycleJob{}, fmt.Errorf("firemon: decode cleanup selection: %w", err)
+		}
+		job.ReviewID, job.FindingIDs = input.ReviewID, input.FindingIDs
+	}
+	job.Input = nil
 	return job, nil
 }
 
@@ -201,9 +230,23 @@ func (r *Runner) runLifecycle(ctx context.Context, id int64) (map[string]any, er
 	if !snap.Complete || fw.Fingerprint() != snap.SemanticDigest {
 		return nil, errLifecycleInput
 	}
-	var input LifecycleInput
-	if err := json.Unmarshal(job.Input, &input); err != nil {
+	var stored riskLifecycleInput
+	if err := json.Unmarshal(job.Input, &stored); err != nil {
 		return nil, err
+	}
+	input := stored.LifecycleInput
+	if job.Kind == lifecycleRisk {
+		if stored.RiskSettings == nil {
+			return nil, errRiskBasis
+		}
+		result, err := scanRisk(ctx, fw, *stored.RiskSettings)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.indexRiskRules(ctx, snap.ID, result.Findings); err != nil {
+			return nil, err
+		}
+		return map[string]any{"result": mustJSON(result)}, nil
 	}
 	at := job.CreatedAt
 	if job.Kind == lifecycleCleanup {

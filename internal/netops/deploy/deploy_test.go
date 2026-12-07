@@ -380,3 +380,36 @@ func TestApproval_RevisionAndWindow(t *testing.T) {
 		t.Fatalf("editing approved revision: %+v, %v", revised, err)
 	}
 }
+
+func TestManagedRetryNeedsUnattemptedTargetAndNoWriteReceipt(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	ctx := t.Context()
+	managed := deploy.ManagedPlan{Kind: deploy.ManagedFiremonPolicy, DeviceID: f.dev.ID, Profile: "huawei", SourceID: 12, SourceVersion: 1, Commands: []string{"display version"}, Parameters: []byte(`{"instanceId":12}`)}
+	d, err := f.svc.CreateManaged(ctx, 2, "managed-retry-evidence", "checked", managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&deploy.Deployment{}).Where("id=?", d.ID).Update("status", deploy.StatusFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(&deploy.Target{}).Where("deployment_id=?", d.ID).Updates(map[string]any{"status": deploy.TargetFailed, "attempted": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	original, err := f.svc.RetryCandidate(ctx, 2, d.ID, d.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.RetryCandidate(ctx, 3, d.ID, d.Version); !errors.Is(err, deploy.ErrNotFound) {
+		t.Fatalf("foreign retry: %v", err)
+	}
+	if _, err = f.svc.RetryCandidate(ctx, 2, d.ID, d.Version+1); !errors.Is(err, deploy.ErrConflict) {
+		t.Fatalf("stale retry: %v", err)
+	}
+	if err = f.db.Create(&deploy.Receipt{TargetID: original.Targets[0].ID, Step: 1, Command: "display version", Written: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.svc.RetryCandidate(ctx, 2, d.ID, d.Version); !errors.Is(err, deploy.ErrNothingToRetry) {
+		t.Fatalf("recorded write retry: %v", err)
+	}
+}

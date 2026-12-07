@@ -54,7 +54,10 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 func (h *Handler) RegisterFiremonReview(r gin.IRoutes, z *authz.Guard) {
 	scoped := *h.svc
 	scoped.reviewKind = ManagedFiremonPolicy
-	NewHandler(&scoped).registerReview(r, z)
+	h = NewHandler(&scoped)
+	h.registerReview(r, z)
+	r.POST("/deployments/:id/return", z.Require(PermApprove), h.returnOrder)
+	r.GET("/deployments/workspace", z.Require(PermList), z.Require(PermQuery), h.workspace)
 }
 
 func (h *Handler) registerReview(r gin.IRoutes, z *authz.Guard) {

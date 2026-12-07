@@ -3,21 +3,23 @@ package firemon
 import (
 	"context"
 	"fmt"
+	"net/netip"
 
 	finv "github.com/gatework/firemon/inventory"
 	"github.com/gatework/netops/parse"
 )
 
 type inventory struct {
-	native      *finv.Inventory
-	names       map[int64]string
-	revisions   map[int64]string
-	basis       map[int64]int64
-	versions    map[int64]int64
-	scopes      map[int64]scope
-	incomplete  []int64
-	contexts    map[int64]int64
-	unavailable map[int64]string
+	native        *finv.Inventory
+	ignoredRoutes []string
+	names         map[int64]string
+	revisions     map[int64]string
+	basis         map[int64]int64
+	versions      map[int64]int64
+	scopes        map[int64]scope
+	incomplete    []int64
+	contexts      map[int64]int64
+	unavailable   map[int64]string
 }
 
 // inventory loads the firewalls that represent a domain: offline
@@ -34,7 +36,16 @@ func (r *Runner) inventory(ctx context.Context, domainID int64) (*inventory, err
 		return nil, err
 	}
 	var members []finv.Member
+	domain, err := r.svc.domain(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	i.ignoredRoutes = domain.IgnoredOwnershipRoutes
 	opts := finv.Options{Now: r.svc.now}
+	opts.IgnoreOwnershipRoutes, err = ownershipPrefixes(i.ignoredRoutes)
+	if err != nil {
+		return nil, err
+	}
 	for _, inst := range insts {
 		i.names[inst.ID] = inst.Name
 		i.basis[inst.ID] = 0
@@ -49,7 +60,7 @@ func (r *Runner) inventory(ctx context.Context, domainID int64) (*inventory, err
 		}
 		i.basis[inst.ID] = snap.ID
 		i.revisions[inst.ID] = snap.Revision
-		if !snap.Complete || snap.ParserVersion != parserVersion() || i.unavailable[inst.PolicyContextID] != "" {
+		if !snap.Complete || !snap.usesCurrentParser() || i.unavailable[inst.PolicyContextID] != "" {
 			i.incomplete = append(i.incomplete, inst.ID)
 			continue
 		}
@@ -88,6 +99,12 @@ func addZoneBindings(opts *finv.Options, key string, inst Instance, snap Snapsho
 			bindings[zone] = derived[zone]
 		}
 	}
+	exclusions := zoneRanges(inst.ZoneExclusions)
+	for z := range exclusions {
+		if _, ok := bindings[z]; !ok {
+			bindings[z] = derived[z]
+		}
+	}
 	for z, ns := range bindings {
 		if _, known := derived[z]; !known {
 			continue
@@ -96,20 +113,25 @@ func addZoneBindings(opts *finv.Options, key string, inst Instance, snap Snapsho
 		if err != nil {
 			return err
 		}
-		opts.Zones = append(opts.Zones, finv.ZoneBinding{Firewall: key, Zone: z, Networks: set.Prefixes(), Protected: sc.zones[z]})
+		excluded, err := addressSet(exclusions[z])
+		if err != nil {
+			return err
+		}
+		opts.Zones = append(opts.Zones, finv.ZoneBinding{Firewall: key, Zone: z, Networks: set.Prefixes(), Exclude: excluded.Prefixes(), Protected: sc.zones[z]})
 	}
 	return nil
 }
 
 type inventoryBasis struct {
-	Snapshots   map[int64]int64  `json:"snapshots"`
-	Versions    map[int64]int64  `json:"versions"`
-	Contexts    map[int64]int64  `json:"contexts"`
-	Unavailable map[int64]string `json:"unavailable,omitempty"`
+	IgnoredRoutes []string         `json:"ignoredRoutes,omitempty"`
+	Snapshots     map[int64]int64  `json:"snapshots"`
+	Versions      map[int64]int64  `json:"versions"`
+	Contexts      map[int64]int64  `json:"contexts"`
+	Unavailable   map[int64]string `json:"unavailable,omitempty"`
 }
 
 func (i *inventory) snapshotBasis() inventoryBasis {
-	return inventoryBasis{Snapshots: i.basis, Versions: i.versions, Contexts: i.contexts, Unavailable: i.unavailable}
+	return inventoryBasis{IgnoredRoutes: i.ignoredRoutes, Snapshots: i.basis, Versions: i.versions, Contexts: i.contexts, Unavailable: i.unavailable}
 }
 
 // currentBasis returns the snapshots and configuration versions of the
@@ -120,6 +142,11 @@ func (s *Service) currentBasis(ctx context.Context, domainID int64) (inventoryBa
 		return inventoryBasis{}, err
 	}
 	out := inventoryBasis{Snapshots: make(map[int64]int64, len(insts)), Versions: make(map[int64]int64, len(insts))}
+	domain, err := s.domain(ctx, domainID)
+	if err != nil {
+		return inventoryBasis{}, err
+	}
+	out.IgnoredRoutes = domain.IgnoredOwnershipRoutes
 	out.Contexts, out.Unavailable, err = s.domainContexts(ctx, domainID)
 	if err != nil {
 		return inventoryBasis{}, err
@@ -165,4 +192,16 @@ func (s *Service) domainContexts(ctx context.Context, domainID int64) (map[int64
 		}
 	}
 	return versions, unavailable, nil
+}
+
+func ownershipPrefixes(routes []string) ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(routes))
+	for _, route := range routes {
+		prefix, err := netip.ParsePrefix(route)
+		if err != nil {
+			return nil, fmt.Errorf("firemon: invalid ownership prefix: %w", err)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
 }

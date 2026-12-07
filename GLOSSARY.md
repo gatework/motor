@@ -166,3 +166,9 @@ name mappings and per-item fidelity. The result is prepared for offline review.
 A standalone appliance or HA group. An operator confirms its representative
 for queries, designs and deployments. Device-reported roles are observations.
 A member with conflicting or missing HA evidence cannot receive a change.
+
+## Account recovery
+
+**Password recovery request** is a time-limited request to reset the password
+of an active account through its registered mailbox. Its link is valid for
+one password change. The worker sends the link and PostgreSQL holds its digest.

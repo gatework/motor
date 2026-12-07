@@ -16,6 +16,9 @@ const (
 	PermAuditList   = "system:audit:list"
 	PermAuditRemove = "system:audit:remove"
 
+	PermMenuList = "system:menu:list"
+	PermMenuEdit = "system:menu:edit"
+
 	PermHostView  = "system:host:view"
 	PermRouteList = "system:route:list"
 )
@@ -32,5 +35,6 @@ func Permissions() []authz.Permission {
 	out = append(out, authz.Resource("system", "system:host", "服务监控", 13,
 		authz.Action{Name: "view", Label: "查看"})...)
 	out = append(out, authz.Resource("system", "system:route", "接口目录", 14, authz.ActionList)...)
+	out = append(out, authz.Resource("system", "system:menu", "菜单管理", 15, authz.ActionList, authz.ActionEdit)...)
 	return out
 }

@@ -18,6 +18,7 @@ func (a *App) RunWorker(ctx context.Context) error {
 	mux := asynq.NewServeMux()
 	mux.Use(task.Observe(a.log))
 	a.jobRunner.Register(mux)
+	a.recovery.Register(mux)
 	if err := a.net.RegisterTasks(ctx, mux); err != nil {
 		return err
 	}

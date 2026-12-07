@@ -151,12 +151,18 @@ func (s *Audit) Operations(ctx context.Context, f AuditFilter) (page.Result[Oper
 // Prune deletes audit entries older than before and reports how many.
 func (s *Audit) Prune(ctx context.Context, before time.Time) (int64, error) {
 	var total int64
-	for _, m := range []any{&LoginLog{}, &OperationLog{}} {
-		res := s.db.WithContext(ctx).Where("created_at < ?", before).Delete(m)
-		if res.Error != nil {
-			return total, fmt.Errorf("system: prune audit: %w", res.Error)
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for _, model := range []any{&LoginLog{}, &OperationLog{}} {
+			res := tx.Where("created_at < ?", before).Delete(model)
+			if res.Error != nil {
+				return fmt.Errorf("system: prune audit: %w", res.Error)
+			}
+			total += res.RowsAffected
 		}
-		total += res.RowsAffected
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return total, nil
 }

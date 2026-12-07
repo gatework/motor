@@ -31,7 +31,7 @@ rules become permission keys; GET-for-write disappears.
 | `sys-user` CRUD, `user/status`, `user/pwd/reset` | `users`, `users/:id`, `PUT users/:id/status`, `PUT users/:id/password`, `DELETE users` | `system:user:{list,query,create,edit,remove,reset}` | done |
 | `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id` (carries `permissions`), `roles/options`, `PUT roles/:id/permissions`, `PUT roles/:id/status`, `DELETE roles` | `system:role:*` | done |
 | `roledatascope`, `roleDeptTreeselect/:id` | — | — | dropped (data scope) |
-| `menu` CRUD, `menurole` | `GET permissions` (tree; rows come from code via `motor seed`) | `system:permission:list` | done |
+| `menu` CRUD, `menurole` | `GET navigation` for the current user, versioned menu publish/reset under `navigation`, and `GET permissions` for the permission tree | `system:menu:list`, `system:menu:edit`, `system:permission:list` | done |
 | `dept` CRUD, `deptTree` | `departments` (tree), `POST departments`, `PUT/DELETE departments/:id` | `system:department:*` | done |
 | `post` CRUD | `posts`, `PUT posts/:id`, `DELETE posts` | `system:post:*` | done |
 | `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `GET dictionaries/:id`, `dictionaries/:id/entries`, `dictionary-entries/:id`, `dictionary-options/:code` | `system:dictionary:*` | done |

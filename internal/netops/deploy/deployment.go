@@ -191,7 +191,8 @@ func (s *Service) Target(ctx context.Context, deploymentID, targetID int64) (Tar
 // Create records a deployment. Repeating a request with the same key and
 // content returns the deployment created the first time.
 func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment, error) {
-	if !s.Enabled() {
+	// A reviewed FireMon draft records evidence only. Execute checks the live execution switch.
+	if !s.Enabled() && (in.managed == nil || in.managed.Kind != ManagedFiremonPolicy) {
 		return Deployment{}, ErrDisabled
 	}
 	hash := payloadHash(in)
@@ -218,6 +219,20 @@ func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment
 		d.Risk = in.template.Risk
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if in.managed != nil {
+			d.RetryOfID = in.managed.RetryOfID
+		}
+		if in.managed != nil && in.managed.SourceOrderID != nil {
+			var source Deployment
+			lookup := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ? AND created_by = ? AND template_id = ? AND status = ?", *in.managed.SourceOrderID, actor, ManagedFiremonPolicy, StatusReturned).Select("id").Take(&source)
+			if errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			if lookup.Error != nil {
+				return fmt.Errorf("deploy: check returned order: %w", lookup.Error)
+			}
+			d.SourceOrderID = &source.ID
+		}
 		if err := tx.Create(&d).Error; err != nil {
 			if database.IsDuplicate(err) {
 				return ErrKeyReused.WithMessage("请求正在处理，请刷新后重试")

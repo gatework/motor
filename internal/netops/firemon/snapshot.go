@@ -13,6 +13,9 @@ import (
 type ObjectFilter struct {
 	page.Query
 
+	WithDetails  bool `form:"withDetails"`
+	WithEvidence bool `form:"withEvidence"`
+
 	Keyword string `form:"keyword"`
 	Scope   string `form:"scope"`
 }
@@ -67,10 +70,18 @@ func (s *Service) Objects(ctx context.Context, snapshotID int64, kind Kind, f Ob
 	if !slices.Contains(Kinds, kind) {
 		return page.Result[Object]{}, ErrKind
 	}
-	if _, err := s.Snapshot(ctx, snapshotID); err != nil {
+	snap, err := s.Snapshot(ctx, snapshotID)
+	if err != nil {
 		return page.Result[Object]{}, err
 	}
-	q := s.db.WithContext(ctx).Model(&Object{}).Omit("detail").Where("snapshot_id = ? AND kind = ?", snapshotID, kind)
+	q := s.db.WithContext(ctx).Model(&Object{}).Where("snapshot_id = ? AND kind = ?", snapshotID, kind)
+	if !f.WithEvidence {
+		if f.WithDetails {
+			q = q.Omit("evidence")
+		} else {
+			q = q.Omit("detail", "evidence")
+		}
+	}
 	if f.Keyword != "" {
 		like := database.Like(f.Keyword)
 		q = q.Where("name ILIKE ? OR native_id ILIKE ? OR summary ILIKE ?", like, like, like)
@@ -82,6 +93,11 @@ func (s *Service) Objects(ctx context.Context, snapshotID int64, kind Kind, f Ob
 	if err != nil {
 		return page.Result[Object]{}, fmt.Errorf("firemon: list objects: %w", err)
 	}
+	if f.WithEvidence {
+		if err := s.historicalEvidence(ctx, snap, res.List); err != nil {
+			return page.Result[Object]{}, err
+		}
+	}
 	return res, nil
 }
 
@@ -90,6 +106,17 @@ func (s *Service) Object(ctx context.Context, id int64) (Object, error) {
 	var o Object
 	if err := s.db.WithContext(ctx).Take(&o, id).Error; err != nil {
 		return Object{}, notFound(err, ErrObjectNotFound, "load object")
+	}
+	if len(o.Evidence) == 0 {
+		snap, err := s.Snapshot(ctx, o.SnapshotID)
+		if err != nil {
+			return Object{}, err
+		}
+		objects := []Object{o}
+		if err := s.historicalEvidence(ctx, snap, objects); err != nil {
+			return Object{}, err
+		}
+		o = objects[0]
 	}
 	return o, nil
 }
@@ -125,7 +152,7 @@ func (s *Service) refs(ctx context.Context, self, other string, id int64) ([]Ref
 		ids = append(ids, pick(e, other))
 	}
 	var objs []Object
-	if err := s.db.WithContext(ctx).Omit("detail").Where("id IN ?", ids).Find(&objs).Error; err != nil {
+	if err := s.db.WithContext(ctx).Omit("detail", "evidence").Where("id IN ?", ids).Find(&objs).Error; err != nil {
 		return nil, fmt.Errorf("firemon: referenced objects %d: %w", id, err)
 	}
 	byID := make(map[int64]Object, len(objs))
@@ -149,4 +176,16 @@ func pick(e ObjectRef, column string) int64 {
 		return e.ToID
 	}
 	return e.FromID
+}
+
+// snapshotRelations returns the immutable graph in deterministic pages.
+func (s *Service) snapshotRelations(ctx context.Context, snapshotID int64, q page.Query) (page.Result[ObjectRef], error) {
+	if _, err := s.Snapshot(ctx, snapshotID); err != nil {
+		return page.Result[ObjectRef]{}, err
+	}
+	res, err := database.Paginate[ObjectRef](s.db.WithContext(ctx).Model(&ObjectRef{}).Where("snapshot_id = ?", snapshotID).Order("from_id, to_id, role"), q)
+	if err != nil {
+		return page.Result[ObjectRef]{}, fmt.Errorf("firemon: list snapshot relations: %w", err)
+	}
+	return res, nil
 }

@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+
+- Serve published navigation, SMTP password recovery, and independently approved change orders for the streamlined Motor console.
+- Expose archived native configuration, snapshot references, collection schedules, ownership routes, and time-limited risk exceptions.
+- Bind each change to its reviewed row, snapshot and plan. Preserve separate receipts for approval, return, retry and reconciliation.
+
+### Changed
+
+- Use FireMon v0.24.0 model 16. Recognise model 16 snapshots from the pre-release console. Older snapshots retain their native evidence and original observation time when the same configuration is republished.
+- Apply migrations 29–36 and run `motor seed` to synchronise permission keys. Install the matching motor-ui v0.3.0 frontend.
+
 ## [0.2.0] - 2026-12-06
 
 ### Changed
@@ -77,6 +90,8 @@ All notable changes to this project are documented here. The format follows
 - Target receipts and device quarantine releases record which operation was
   verified. Partial wireless and fabric observations retain their coverage.
 
-[Unreleased]: https://github.com/gatework/motor/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/gatework/motor/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/gatework/motor/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/gatework/motor/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/gatework/motor/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gatework/motor/releases/tag/v0.1.0
