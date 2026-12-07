@@ -49,6 +49,7 @@ The login form sends `{username, password, captchaId, captcha}`.
 
 - The role editor reads the permission tree from `GET permissions` and
   sends `permissions: string[]` (keys) with the role; no menu IDs.
+- For a metadata edit, omit `permissions` from `PUT roles/:id` to preserve the latest grants. Passing an array still replaces grants and an empty array clears them. The permission editor uses `PUT roles/:id/permissions` with the selected keys.
 - A user holds several roles: `roleIds: number[]`.
 - Menus no longer come from the backend at all; motor-ui already defines
   them. Department data scope is gone.

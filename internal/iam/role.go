@@ -132,8 +132,8 @@ func (s *Roles) Create(ctx context.Context, actor int64, in RoleInput) (RoleView
 	return s.Get(ctx, r.ID)
 }
 
-// Update edits a role and replaces its permission keys. A built-in role
-// keeps its key and permissions.
+// Update edits a role. Omitted grants retain their current values. An explicit
+// list replaces them, including an empty list. Built-in grants are immutable.
 func (s *Roles) Update(ctx context.Context, actor, id int64, in RoleInput) (RoleView, error) {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var cur Role
@@ -150,7 +150,7 @@ func (s *Roles) Update(ctx context.Context, actor, id int64, in RoleInput) (Role
 		if err != nil {
 			return roleWriteError(err)
 		}
-		if cur.Builtin {
+		if cur.Builtin || in.Permissions == nil {
 			return nil
 		}
 		return s.replacePermissions(tx, id, in.Permissions)
