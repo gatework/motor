@@ -5,6 +5,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/httpx"
@@ -16,6 +18,8 @@ func (h *Handler) registerAppliances(r gin.IRoutes, z *authz.Guard) {
 	r.POST("/firemon/appliances/discover", onboard, h.discover)
 	r.POST("/firemon/appliances/onboard", onboard, h.onboard)
 	r.GET("/firemon/appliances/:id", list, h.appliance)
+	r.GET("/firemon/appliances/:id/connection", list, z.Require(device.PermQuery), h.applianceConnection)
+	r.PUT("/firemon/appliances/:id/connection", list, z.Require(device.PermConnection), h.setApplianceConnection)
 	r.POST("/firemon/appliances/:id/ignore", onboard, h.ignoreAppliance)
 	r.POST("/firemon/appliances/:id/restore", onboard, h.restoreAppliance)
 	r.POST("/firemon/appliances/:id/offboard", onboard, h.offboard)
@@ -30,6 +34,15 @@ func (h *Handler) registerAppliances(r gin.IRoutes, z *authz.Guard) {
 func (h *Handler) appliances(c *gin.Context) { listBy(c, h.svc.Appliances) }
 
 func (h *Handler) appliance(c *gin.Context) { byID(c, h.svc.Appliance) }
+
+func (h *Handler) applianceConnection(c *gin.Context) { byID(c, h.svc.ApplianceConnection) }
+
+func (h *Handler) setApplianceConnection(c *gin.Context) {
+	actor := auth.Actor(c)
+	withBody(c, func(ctx context.Context, id int64, in access.ConnectionInput) (access.Connection, error) {
+		return h.svc.SetApplianceConnection(ctx, actor, id, in)
+	})
+}
 
 func (h *Handler) discover(c *gin.Context) {
 	res, err := h.svc.Discover(c.Request.Context())

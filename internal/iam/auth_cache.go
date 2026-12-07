@@ -13,7 +13,8 @@ const authStateTTL = 5 * time.Minute
 
 // AuthCache keeps each user's auth version and status in Redis so that
 // authenticating a request does not hit PostgreSQL. Every write that
-// changes either value calls forget after its transaction commits.
+// changes either value invalidates the cached state. Password recovery also
+// sets the minimum acceptable version to guard concurrent database reads.
 type AuthCache struct {
 	rdb redis.Cmdable
 }
@@ -42,11 +43,26 @@ func (c AuthCache) put(ctx context.Context, userID, version int64, active bool) 
 	if active {
 		flag = "1"
 	}
-	pipe := c.rdb.TxPipeline()
-	pipe.HSet(ctx, key, "version", version, "active", flag)
-	pipe.Expire(ctx, key, authStateTTL)
-	if _, err := pipe.Exec(ctx); err != nil {
+	if err := cacheAuthVersion.Run(ctx, c.rdb, []string{key}, version, flag, int64(authStateTTL/time.Second)).Err(); err != nil {
 		return fmt.Errorf("iam: cache auth state: %w", err)
+	}
+	return nil
+}
+
+// A database read started before a password reset may finish after it. Keep
+// the new version as a lower bound until a post-reset read fills the cache.
+var cacheAuthVersion = redis.NewScript(`
+local version = tonumber(redis.call('HGET', KEYS[1], 'version') or '0')
+if version <= tonumber(ARGV[1]) then
+  redis.call('HSET', KEYS[1], 'version', ARGV[1])
+  if ARGV[2] == '' then redis.call('HDEL', KEYS[1], 'active') else redis.call('HSET', KEYS[1], 'active', ARGV[2]) end
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+return 1`)
+
+func (c AuthCache) revokeBefore(ctx context.Context, id, version int64) error {
+	if err := cacheAuthVersion.Run(ctx, c.rdb, []string{authStateKey(id)}, version, "", int64(authStateTTL/time.Second)).Err(); err != nil {
+		return fmt.Errorf("iam: revoke previous auth state: %w", err)
 	}
 	return nil
 }

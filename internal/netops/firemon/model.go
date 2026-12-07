@@ -28,13 +28,14 @@ func (s JobStatus) Final() bool {
 // Domain separates address spaces; a policy query considers the firewalls
 // of one domain.
 type Domain struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	IsDefault   bool      `json:"isDefault"`
-	Version     int64     `json:"version"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	IgnoredOwnershipRoutes pq.StringArray `json:"ignoredOwnershipRoutes" gorm:"type:text[];default:'{}'"`
+	ID                     int64          `json:"id"`
+	Name                   string         `json:"name"`
+	Description            string         `json:"description"`
+	IsDefault              bool           `json:"isDefault"`
+	Version                int64          `json:"version"`
+	CreatedAt              time.Time      `json:"createdAt"`
+	UpdatedAt              time.Time      `json:"updatedAt"`
 }
 
 // TableName implements gorm's tabler.
@@ -44,6 +45,9 @@ func (Domain) TableName() string { return "firemon_domains" }
 // VDOMs or virtual systems, or an offline configuration source. A
 // device-backed instance belongs to its appliance's cluster.
 type Instance struct {
+	ZoneNotes               json.RawMessage `json:"-" gorm:"default:'{}'"`
+	ExplicitProtection      bool            `json:"-"`
+	ZoneExclusions          json.RawMessage `json:"-" gorm:"default:'{}'"`
 	BasisObservedAt         *time.Time      `json:"basisObservedAt"`
 	LastIncompleteCaptureAt *time.Time      `json:"-"`
 	LatestSnapshotID        *int64          `json:"-"`
@@ -111,6 +115,7 @@ func (Snapshot) TableName() string { return "firemon_snapshots" }
 
 // Object is one native object of a snapshot, projected for browsing.
 type Object struct {
+	Evidence   json.RawMessage `json:"evidence,omitempty"`
 	ID         int64           `json:"id"`
 	SnapshotID int64           `json:"snapshotId"`
 	Kind       Kind            `json:"kind"`
@@ -128,10 +133,10 @@ func (Object) TableName() string { return "firemon_objects" }
 
 // ObjectRef is one resolved reference from an object to another.
 type ObjectRef struct {
-	SnapshotID int64
-	FromID     int64  `gorm:"primaryKey"`
-	ToID       int64  `gorm:"primaryKey"`
-	Role       string `gorm:"primaryKey"`
+	SnapshotID int64  `json:"snapshotId"`
+	FromID     int64  `gorm:"primaryKey" json:"fromId"`
+	ToID       int64  `gorm:"primaryKey" json:"toId"`
+	Role       string `gorm:"primaryKey" json:"role"`
 }
 
 // TableName implements gorm's tabler.
@@ -139,22 +144,23 @@ func (ObjectRef) TableName() string { return "firemon_object_refs" }
 
 // Import is an uploaded configuration waiting to be parsed into a snapshot.
 type Import struct {
-	ID          int64      `json:"id"`
-	InstanceID  int64      `json:"instanceId"`
-	Status      JobStatus  `json:"status"`
-	RequestKey  string     `json:"-"`
-	PayloadHash string     `json:"-"`
-	Filename    string     `json:"filename"`
-	Complete    bool       `json:"complete"`
-	CapturedAt  *time.Time `json:"capturedAt"`
-	Source      string     `json:"-"`
-	SourceBytes int        `json:"sourceBytes"`
-	SnapshotID  *int64     `json:"snapshotId"`
-	ErrorCode   string     `json:"errorCode"`
-	CreatedBy   int64      `json:"createdBy"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	StartedAt   *time.Time `json:"startedAt"`
-	FinishedAt  *time.Time `json:"finishedAt"`
+	ExpectedSnapshotID *int64     `json:"-"`
+	ID                 int64      `json:"id"`
+	InstanceID         int64      `json:"instanceId"`
+	Status             JobStatus  `json:"status"`
+	RequestKey         string     `json:"-"`
+	PayloadHash        string     `json:"-"`
+	Filename           string     `json:"filename"`
+	Complete           bool       `json:"complete"`
+	CapturedAt         *time.Time `json:"capturedAt"`
+	Source             string     `json:"-"`
+	SourceBytes        int        `json:"sourceBytes"`
+	SnapshotID         *int64     `json:"snapshotId"`
+	ErrorCode          string     `json:"errorCode"`
+	CreatedBy          int64      `json:"createdBy"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	StartedAt          *time.Time `json:"startedAt"`
+	FinishedAt         *time.Time `json:"finishedAt"`
 }
 
 // TableName implements gorm's tabler.

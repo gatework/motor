@@ -41,18 +41,32 @@ func NewHandler(svc *Service) *Handler {
 
 // Register mounts the deploy routes.
 func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
+	h.registerReview(r, z)
 	r.GET("/deployments/templates", z.Require(PermCreate), func(c *gin.Context) { httpx.OK(c, templates) })
 	r.POST("/deployments/from-template", z.Require(PermCreate), h.fromTemplate)
+	r.POST("/deployments", z.Require(PermCreate), z.Require(PermScript), h.create)
+	r.PUT("/deployments/:id", z.Require(PermEdit), z.Require(PermScript), h.update)
+	r.POST("/deployments/:id/retry", z.Require(PermRetry), h.retry)
+	r.GET("/devices/:id/deployment-targets/:targetId", z.Require(PermQuery), h.deviceTarget)
+}
+
+// RegisterFiremonReview mounts only the lifecycle of server-designed FireMon policies.
+func (h *Handler) RegisterFiremonReview(r gin.IRoutes, z *authz.Guard) {
+	scoped := *h.svc
+	scoped.reviewKind = ManagedFiremonPolicy
+	h = NewHandler(&scoped)
+	h.registerReview(r, z)
+	r.POST("/deployments/:id/return", z.Require(PermApprove), h.returnOrder)
+	r.GET("/deployments/workspace", z.Require(PermList), z.Require(PermQuery), h.workspace)
+}
+
+func (h *Handler) registerReview(r gin.IRoutes, z *authz.Guard) {
 	r.GET("/deployments/options", z.Require(PermList), h.options)
 	r.GET("/deployments", z.Require(PermList), h.list)
-	r.POST("/deployments", z.Require(PermCreate), z.Require(PermScript), h.create)
 	r.GET("/deployments/:id", z.Require(PermQuery), h.get)
-	r.PUT("/deployments/:id", z.Require(PermEdit), z.Require(PermScript), h.update)
 	r.PUT("/deployments/:id/approval", z.Require(PermApprove), h.approve)
 	r.POST("/deployments/:id/execute", z.Require(PermExecute), h.execute)
 	r.POST("/deployments/:id/cancel", z.Require(PermCancel), h.cancel)
-	r.POST("/deployments/:id/retry", z.Require(PermRetry), h.retry)
-	r.GET("/devices/:id/deployment-targets/:targetId", z.Require(PermQuery), h.deviceTarget)
 	r.GET("/deployments/:id/targets/:targetId", z.Require(PermQuery), h.target)
 }
 

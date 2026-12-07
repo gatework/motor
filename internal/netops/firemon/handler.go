@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/httpx"
@@ -18,16 +19,18 @@ const (
 	PermImport  = "network:firemon:import"  // upload configurations
 	PermEdit    = "network:firemon:edit"    // domains, instances, protection settings
 	PermDesign  = "network:firemon:design"  // design drafts
+	PermConfig  = "network:firemon:config"  // manage device configuration imports and schedules
 	PermCollect = "network:firemon:collect" // log in to and capture from devices
+	PermGovern  = "network:firemon:govern"  // manage risk checks and frozen exceptions
 	PermOnboard = "network:firemon:onboard" // discover and onboard appliances, clusters and switchovers
 )
 
 // Permissions returns the permission tree nodes Firemon declares.
 func Permissions() []authz.Permission {
 	return authz.Resource("network", "network:firemon", "Firemon", 6,
-		authz.ActionList, authz.Action{Name: "query", Label: "策略查询"}, authz.Action{Name: "import", Label: "导入配置"},
+		authz.ActionList, authz.Action{Name: "query", Label: "策略查询"}, authz.Action{Name: "import", Label: "导入配置"}, authz.Action{Name: "config", Label: "管理设备配置"},
 		authz.ActionEdit, authz.Action{Name: "design", Label: "策略设计"}, authz.Action{Name: "collect", Label: "采集配置"},
-		authz.Action{Name: "onboard", Label: "纳管与主备"})
+		authz.Action{Name: "onboard", Label: "纳管与主备"}, authz.Action{Name: "govern", Label: "管理风险规则与例外"})
 }
 
 // Handler serves the Firemon API.
@@ -45,6 +48,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	list, edit := z.Require(PermList), z.Require(PermEdit)
 	r.GET("/firemon/options", list, h.options)
 	r.GET("/firemon/domains", list, h.domains)
+	r.PUT("/firemon/domains/:id/ownership-routes", edit, func(c *gin.Context) { withBody(c, h.svc.setOwnershipRoutes) })
 	r.POST("/firemon/domains", edit, h.createDomain)
 	r.PUT("/firemon/domains/:id", edit, h.updateDomain)
 	r.DELETE("/firemon/domains/:id", edit, h.deleteDomain)
@@ -70,13 +74,29 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.POST("/firemon/collections/:id/cancel", z.Require(PermCollect), h.cancelCollection)
 
 	r.GET("/firemon/snapshots/:id", list, h.snapshot)
-	r.GET("/firemon/snapshots/:id/objects/:kind", list, h.objects)
-	r.GET("/firemon/objects/:id", list, h.object)
+	r.GET("/firemon/snapshots/:id/objects/:kind", list, h.objects(z))
+	r.GET("/firemon/objects/:id", list, h.object(z))
 	r.GET("/firemon/objects/:id/references", list, h.references)
+
+	r.GET("/firemon/snapshots/:id/relations", list, func(c *gin.Context) {
+		id, err := httpx.ParamID(c, "id")
+		if err != nil {
+			httpx.Fail(c, err)
+			return
+		}
+		listBy(c, func(ctx context.Context, q page.Query) (page.Result[ObjectRef], error) {
+			return h.svc.snapshotRelations(ctx, id, q)
+		})
+	})
+	r.GET("/firemon/snapshots/:id/source", list, z.Require(PermQuery), func(c *gin.Context) { byID(c, h.svc.source) })
+	r.POST("/firemon/instances/:id/import-preview", z.Require(PermImport), func(c *gin.Context) { withBody(c, h.svc.previewImport) })
 
 	h.registerAppliances(r, z)
 	h.registerQuery(r, z)
 	h.registerLifecycle(r, z)
+	h.registerGovernance(r, z)
+	h.registerCollectionSchedules(r, z)
+	h.registerConfigurationRecords(r, z)
 }
 
 func (h *Handler) options(c *gin.Context) { httpx.OK(c, h.svc.Options()) }
@@ -226,14 +246,39 @@ func (h *Handler) cancelCollection(c *gin.Context) {
 
 func (h *Handler) snapshot(c *gin.Context) { byID(c, h.svc.Snapshot) }
 
-func (h *Handler) objects(c *gin.Context) {
-	kind := Kind(c.Param("kind"))
-	byIDQuery(c, func(ctx context.Context, id int64, f ObjectFilter) (page.Result[Object], error) {
-		return h.svc.Objects(ctx, id, kind, f)
-	})
+func (h *Handler) objects(z *authz.Guard) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		kind := Kind(c.Param("kind"))
+		byIDQuery(c, func(ctx context.Context, id int64, f ObjectFilter) (page.Result[Object], error) {
+			if f.WithEvidence {
+				allowed, err := z.Allowed(ctx, auth.Actor(c), PermQuery)
+				if err != nil {
+					return page.Result[Object]{}, err
+				}
+				if !allowed {
+					return page.Result[Object]{}, apperr.ErrForbidden
+				}
+			}
+			return h.svc.Objects(ctx, id, kind, f)
+		})
+	}
 }
 
-func (h *Handler) object(c *gin.Context) { byID(c, h.svc.Object) }
+func (h *Handler) object(z *authz.Guard) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		byID(c, func(ctx context.Context, id int64) (Object, error) {
+			obj, err := h.svc.Object(ctx, id)
+			if err != nil {
+				return Object{}, err
+			}
+			allowed, err := z.Allowed(ctx, auth.Actor(c), PermQuery)
+			if !allowed {
+				obj.Evidence = nil
+			}
+			return obj, err
+		})
+	}
+}
 
 func (h *Handler) references(c *gin.Context) { byID(c, h.svc.References) }
 

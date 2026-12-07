@@ -8,6 +8,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 // Config is the complete process configuration.
 type Config struct {
+	Recovery   Recovery   `mapstructure:"recovery"`
 	HTTP       HTTP       `mapstructure:"http"`
 	Database   Database   `mapstructure:"database"`
 	Redis      Redis      `mapstructure:"redis"`
@@ -196,6 +198,7 @@ func Load(path string) (Config, error) {
 	if err := v.Unmarshal(&c); err != nil {
 		return Config{}, fmt.Errorf("config: decode: %w", err)
 	}
+	c.Recovery.SMTPPassword = os.Getenv("MOTOR_RECOVERY_SMTP_PASSWORD")
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -205,6 +208,9 @@ func Load(path string) (Config, error) {
 // Validate reports every invalid setting at once.
 func (c Config) Validate() error {
 	var errs []error
+	if err := c.Recovery.validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if c.Database.URL == "" {
 		errs = append(errs, errors.New("config: database.url is required (MOTOR_DATABASE_URL)"))
 	}
@@ -254,6 +260,11 @@ func defaults() map[string]any {
 		"redis.addr":                     "",
 		"redis.password":                 "",
 		"redis.db":                       0,
+		"recovery.public_origin":         "",
+		"recovery.smtp_address":          "",
+		"recovery.smtp_from":             "",
+		"recovery.smtp_username":         "",
+		"recovery.smtp_mode":             "starttls",
 		"auth.jwt_secret":                "",
 		"auth.token_ttl":                 8 * time.Hour,
 		"auth.captcha_enabled":           true,

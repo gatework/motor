@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 
 	"github.com/hibiken/asynq"
 
@@ -109,7 +110,7 @@ func (s *Service) stale(ctx context.Context, domainID int64, raw json.RawMessage
 	if err != nil {
 		return false, err
 	}
-	return !maps.Equal(basis.Snapshots, now.Snapshots) || !maps.Equal(basis.Versions, now.Versions) || !maps.Equal(basis.Contexts, now.Contexts) || !maps.Equal(basis.Unavailable, now.Unavailable), nil
+	return !slices.Equal(basis.IgnoredRoutes, now.IgnoredRoutes) || !maps.Equal(basis.Snapshots, now.Snapshots) || !maps.Equal(basis.Versions, now.Versions) || !maps.Equal(basis.Contexts, now.Contexts) || !maps.Equal(basis.Unavailable, now.Unavailable), nil
 }
 
 func (r *Runner) analyzeTask(ctx context.Context, t *asynq.Task) error {

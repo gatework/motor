@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -35,13 +36,15 @@ type LoginRecorder interface {
 
 // Me is the signed-in user as the frontend sees it.
 type Me struct {
-	UserID       int64    `json:"userId"`
-	Username     string   `json:"username"`
-	Name         string   `json:"name"`
-	Avatar       string   `json:"avatar"`
-	DepartmentID *int64   `json:"departmentId"`
-	Roles        []string `json:"roles"`
-	Permissions  []string `json:"permissions"`
+	UserID           int64    `json:"userId"`
+	IsAdministrator  bool     `json:"isAdministrator"`
+	ChangeOrderScope string   `json:"changeOrderScope"`
+	Username         string   `json:"username"`
+	Name             string   `json:"name"`
+	Avatar           string   `json:"avatar"`
+	DepartmentID     *int64   `json:"departmentId"`
+	Roles            []string `json:"roles"`
+	Permissions      []string `json:"permissions"`
 }
 
 // LoginLimit bounds login attempts per username and per client address.
@@ -61,6 +64,7 @@ type LoginResult struct {
 
 // MFAInput completes a sign-in that needs a second factor.
 type MFAInput struct {
+	UserAgent    string
 	Challenge    string
 	Code         string
 	RecoveryCode string
@@ -68,6 +72,11 @@ type MFAInput struct {
 }
 
 const challengeTTL = 5 * time.Minute
+
+type mfaChallenge struct {
+	UserID      int64 `json:"userId"`
+	AuthVersion int64 `json:"authVersion"`
+}
 
 // Sessions signs users in and out and answers who the caller is.
 type Sessions struct {
@@ -127,27 +136,41 @@ func (s *Sessions) CompleteMFA(ctx context.Context, in MFAInput) (auth.Token, er
 	if err := s.throttle(ctx, "mfa:"+in.Challenge, "ip:"+in.ClientIP); err != nil {
 		return auth.Token{}, err
 	}
-	userID, err := s.rdb.Get(ctx, challengeKey(in.Challenge)).Int64()
+	raw, err := s.rdb.Get(ctx, challengeKey(in.Challenge)).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return auth.Token{}, ErrMFAChallenge
 	}
 	if err != nil {
 		return auth.Token{}, fmt.Errorf("iam: read mfa challenge: %w", err)
 	}
-	if err := s.mfa.Verify(ctx, userID, in.Code, in.RecoveryCode); err != nil {
-		return auth.Token{}, err
+	var challenge mfaChallenge
+	if err := json.Unmarshal(raw, &challenge); err != nil || challenge.UserID <= 0 || challenge.AuthVersion <= 0 {
+		return auth.Token{}, ErrMFAChallenge
 	}
-	if err := s.rdb.Del(ctx, challengeKey(in.Challenge)).Err(); err != nil {
-		return auth.Token{}, fmt.Errorf("iam: drop mfa challenge: %w", err)
+	username, err := s.mfa.verifySignIn(ctx, challenge, in, func() error {
+		claimed, err := s.rdb.Del(ctx, challengeKey(in.Challenge)).Result()
+		if err != nil {
+			return fmt.Errorf("iam: drop mfa challenge: %w", err)
+		}
+		if claimed == 0 {
+			return ErrMFAChallenge
+		}
+		return nil
+	})
+	reason := "mfa_verified"
+	if ae, ok := apperr.As(err); ok {
+		reason = ae.Reason
+	} else if err != nil {
+		reason = "internal_error"
 	}
-	version, status, err := s.store.AuthState(ctx, userID)
+	event := audit.Login{UserID: &challenge.UserID, Username: username, Success: err == nil, Reason: reason, ClientIP: in.ClientIP, UserAgent: in.UserAgent, At: time.Now()}
+	if auditErr := s.recorder.RecordLogin(ctx, event); auditErr != nil {
+		return auth.Token{}, errors.Join(err, fmt.Errorf("iam: record MFA sign-in: %w", auditErr))
+	}
 	if err != nil {
 		return auth.Token{}, err
 	}
-	if status != StatusActive {
-		return auth.Token{}, ErrUserDisabled
-	}
-	return s.issuer.Issue(userID, version)
+	return s.issuer.Issue(challenge.UserID, challenge.AuthVersion)
 }
 
 // Logout revokes every token of the user.
@@ -158,14 +181,10 @@ func (s *Sessions) Logout(ctx context.Context, userID int64) error {
 	return s.cache.forget(ctx, userID)
 }
 
-// Refresh issues a new token at the user's current version. The caller has
-// already been authenticated, so the version is current.
-func (s *Sessions) Refresh(ctx context.Context, userID int64) (auth.Token, error) {
-	version, _, err := s.store.AuthState(ctx, userID)
-	if err != nil {
-		return auth.Token{}, err
-	}
-	return s.issuer.Issue(userID, version)
+// Refresh extends only the credential version that authenticated this request.
+// A concurrent password reset also invalidates the refreshed token.
+func (s *Sessions) Refresh(p auth.Principal) (auth.Token, error) {
+	return s.issuer.Issue(p.UserID, p.Version)
 }
 
 // Me returns the signed-in user with roles and permission keys.
@@ -178,19 +197,45 @@ func (s *Sessions) Me(ctx context.Context, userID int64) (Me, error) {
 	if err != nil {
 		return Me{}, err
 	}
+	isAdmin, err := s.IsAdministrator(ctx, userID)
+	if err != nil {
+		return Me{}, err
+	}
 	perms, err := s.guard.Permissions(ctx, userID)
 	if err != nil {
 		return Me{}, err
 	}
+	// The deployment list permission covers all orders. The UI may narrow the list to its owner.
+	allOrders, err := s.guard.Allowed(ctx, userID, "network:deploy:list")
+	if err != nil {
+		return Me{}, err
+	}
+	scope := "own"
+	if allOrders {
+		scope = "all"
+	}
 	return Me{
-		UserID:       u.ID,
-		Username:     u.Username,
-		Name:         u.Name,
-		Avatar:       u.Avatar,
-		DepartmentID: u.DepartmentID,
-		Roles:        roles,
-		Permissions:  perms,
+		UserID:           u.ID,
+		IsAdministrator:  isAdmin,
+		ChangeOrderScope: scope,
+		Username:         u.Username,
+		Name:             u.Name,
+		Avatar:           u.Avatar,
+		DepartmentID:     u.DepartmentID,
+		Roles:            roles,
+		Permissions:      perms,
 	}, nil
+}
+
+// IsAdministrator checks current membership in the built-in active administrator role.
+func (s *Sessions) IsAdministrator(ctx context.Context, userID int64) (bool, error) {
+	var n int64
+	err := s.store.db.WithContext(ctx).Model(&Role{}).Joins("JOIN user_roles ur ON ur.role_id = roles.id").
+		Where("ur.user_id = ? AND roles.builtin AND roles.status = ? AND roles.key = ?", userID, StatusActive, AdminRoleKey).Count(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("iam: administrator membership: %w", err)
+	}
+	return n > 0, nil
 }
 
 // AuthVersion implements auth.VersionSource with a short Redis cache.
@@ -240,7 +285,11 @@ func (s *Sessions) authenticate(ctx context.Context, in LoginInput) (LoginResult
 	}
 	if enrolled {
 		challenge := randomToken()
-		if err := s.rdb.Set(ctx, challengeKey(challenge), u.ID, challengeTTL).Err(); err != nil {
+		binding, err := json.Marshal(mfaChallenge{UserID: u.ID, AuthVersion: u.AuthVersion})
+		if err != nil {
+			return LoginResult{}, &u.ID, fmt.Errorf("iam: encode mfa challenge: %w", err)
+		}
+		if err := s.rdb.Set(ctx, challengeKey(challenge), binding, challengeTTL).Err(); err != nil {
 			return LoginResult{}, &u.ID, fmt.Errorf("iam: store mfa challenge: %w", err)
 		}
 		return LoginResult{MFARequired: true, Challenge: challenge, ExpiresIn: int(challengeTTL.Seconds())}, &u.ID, nil

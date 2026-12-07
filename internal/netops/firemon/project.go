@@ -86,7 +86,7 @@ func project(fw *fm.Firewall) (projection, error) {
 			encodeErr = fmt.Errorf("firemon: encode %s: %w", kind, err)
 			return
 		}
-		p.objects = append(p.objects, Object{Kind: kind, NativeID: id, Name: cmp.Or(name, id), Scope: scope, Position: p.counts[kind], Summary: summary, Disabled: disabled, Detail: detail})
+		p.objects = append(p.objects, Object{Kind: kind, NativeID: id, Name: cmp.Or(name, id), Scope: scope, Position: p.counts[kind], Summary: summary, Disabled: disabled, Detail: detail, Evidence: encodeEvidence(fw, kind, id, record)})
 		p.counts[kind]++
 	}
 	p.networks, p.zoneNetworks = networkSummary(cfg)

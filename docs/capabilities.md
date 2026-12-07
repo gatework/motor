@@ -31,7 +31,7 @@ rules become permission keys; GET-for-write disappears.
 | `sys-user` CRUD, `user/status`, `user/pwd/reset` | `users`, `users/:id`, `PUT users/:id/status`, `PUT users/:id/password`, `DELETE users` | `system:user:{list,query,create,edit,remove,reset}` | done |
 | `role` CRUD, `role-status`, `roleMenuTreeselect/:id` | `roles`, `roles/:id` (carries `permissions`), `roles/options`, `PUT roles/:id/permissions`, `PUT roles/:id/status`, `DELETE roles` | `system:role:*` | done |
 | `roledatascope`, `roleDeptTreeselect/:id` | — | — | dropped (data scope) |
-| `menu` CRUD, `menurole` | `GET permissions` (tree; rows come from code via `motor seed`) | `system:permission:list` | done |
+| `menu` CRUD, `menurole` | `GET navigation` for the current user, versioned menu publish/reset under `navigation`, and `GET permissions` for the permission tree | `system:menu:list`, `system:menu:edit`, `system:permission:list` | done |
 | `dept` CRUD, `deptTree` | `departments` (tree), `POST departments`, `PUT/DELETE departments/:id` | `system:department:*` | done |
 | `post` CRUD | `posts`, `PUT posts/:id`, `DELETE posts` | `system:post:*` | done |
 | `dict/type`, `dict/data`, `dict-data/option-select` | `dictionaries`, `GET dictionaries/:id`, `dictionaries/:id/entries`, `dictionary-entries/:id`, `dictionary-options/:code` | `system:dictionary:*` | done |
@@ -103,8 +103,9 @@ Prefix `firemon`. Keys `network:firemon:{list,query,import,edit,design,collect,o
 | Snapshot browse | `instances/:id/snapshots`, `snapshots/:id`, `snapshots/:id/objects/:kind`, `objects/:id`, `objects/:id/references` | done |
 | Policy query | `normalize`, `requests` (+`:id`), `requests/:id/analyses`, `analyses/:id`, `analyses/:id/cancel` → task `firemon:analyze` | done |
 | Design | `drafts` (+`:id`, `:id/reanalyze`, `:id/cancel`) → task `firemon:design` | done |
+| Reviewed deployments | `POST drafts/:id/deployments` requires FireMon design and deployment create. `GET deployments[/options]`, `GET deployments/:id[/targets/:targetId]`, `PUT deployments/:id/approval`, and `POST deployments/:id/{execute,cancel}` are scoped to managed FireMon policies. Require FireMon list plus the respective deployment action. | done |
 | Recovery | periodic `firemon:discover` and `firemon:recover` | done |
-| Physical connection settings | Readiness is included in the appliance page. Overrides use `PUT devices/:id/connection` with the device connection permission. | done |
+| Physical connection settings | `GET/PUT firemon/appliances/:id/connection` resolves the physical inventory device, requires `network:firemon:list` plus `network:device:{query,connection}`, and uses the connection version. | done |
 | Device registration and zone bindings | `POST firemon/instances` accepts an offline source or a member context. Creating a new physical registration by management IP additionally requires onboarding permission. `PUT instances/:id` moves the logical context. `PUT instances/:id/settings` changes its protection scope across live members. | done |
 | Convergence and migration | `GET/POST firemon/snapshots/:id/lifecycle`, `GET firemon/lifecycle/:id`, `POST firemon/lifecycle/:id/cancel` | done |
 

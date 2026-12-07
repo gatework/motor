@@ -208,6 +208,21 @@
     "name": "查看"
   },
   {
+    "key": "system:menu",
+    "parent": "system",
+    "name": "菜单管理"
+  },
+  {
+    "key": "system:menu:list",
+    "parent": "system:menu",
+    "name": "查看"
+  },
+  {
+    "key": "system:menu:edit",
+    "parent": "system:menu",
+    "name": "修改"
+  },
+  {
     "key": "system:job",
     "parent": "system",
     "name": "定时任务"
@@ -522,6 +537,11 @@
     "name": "导入配置"
   },
   {
+    "key": "network:firemon:config",
+    "parent": "network:firemon",
+    "name": "管理设备配置"
+  },
+  {
     "key": "network:firemon:edit",
     "parent": "network:firemon",
     "name": "修改"
@@ -540,6 +560,11 @@
     "key": "network:firemon:onboard",
     "parent": "network:firemon",
     "name": "纳管与主备"
+  },
+  {
+    "key": "network:firemon:govern",
+    "parent": "network:firemon",
+    "name": "管理风险规则与例外"
   },
   {
     "key": "network:run",

@@ -16,6 +16,16 @@ var errUnverified = apperr.New(apperr.KindConflict, "firemon.unverified_change",
 
 // ReviewedChange is the immutable configuration change for one selected instance.
 type ReviewedChange struct {
+	AnalysisID    int64        `json:"analysisId,omitempty"`
+	Rows          []Row        `json:"rows,omitempty"`
+	Inputs        []DraftGap   `json:"inputs,omitempty"`
+	Changes       []ChangeView `json:"changes,omitempty"`
+	ModifiedRules int          `json:"modifiedRules,omitempty"`
+	InstanceName  string       `json:"instanceName,omitempty"`
+	Context       string       `json:"context,omitempty"`
+	BatchID       string       `json:"batchId,omitempty"`
+	RowKey        string       `json:"rowKey,omitempty"`
+
 	InstanceID      int64    `json:"instanceId"`
 	SnapshotID      int64    `json:"snapshotId"`
 	DeviceID        int64    `json:"deviceId"`
@@ -25,6 +35,19 @@ type ReviewedChange struct {
 	Baseline        string   `json:"baseline"`
 	Expected        string   `json:"expected"`
 	Commands        []string `json:"commands"`
+}
+
+// BindSubmission binds the batch association and requires explicit consent for
+// modification of existing rules after re-design has calculated their cost.
+func (r *ReviewedChange) BindSubmission(batchID, rowKey string, acceptModifications bool) error {
+	if (batchID == "") != (rowKey == "") || (rowKey != "" && (len(r.Rows) != 1 || r.Rows[0].Key != rowKey)) {
+		return apperr.ErrInvalid.WithMessage("批次需求行与已验证的设计不一致")
+	}
+	if r.ModifiedRules > 0 && !acceptModifications {
+		return apperr.ErrConflict.WithMessage("请先核对并接受对现有规则的修改")
+	}
+	r.BatchID, r.RowKey = batchID, rowKey
+	return nil
 }
 
 // ReviewedChange regenerates the selected change from its current source and
@@ -86,7 +109,26 @@ func (r *Runner) ReviewedChange(ctx context.Context, actor, draftID, version, in
 		commands = append([]string{"configure"}, commands...)
 		commands = append(commands, "exit")
 	}
-	return ReviewedChange{InstanceID: inst.ID, PolicyContextID: inst.PolicyContextID, HA: ha, SnapshotID: current.SnapshotID, DeviceID: *inst.DeviceID, Vendor: inst.Vendor, Baseline: proof.BaseDigest, Expected: proof.ResultDigest, Commands: commands}, nil
+	var analysis Analysis
+	if err := r.svc.db.WithContext(ctx).Select("id", "result").Take(&analysis, view.AnalysisID).Error; err != nil {
+		return ReviewedChange{}, fmt.Errorf("firemon: read design rows: %w", err)
+	}
+	var input AnalysisResult
+	if err := json.Unmarshal(analysis.Result, &input); err != nil {
+		return ReviewedChange{}, fmt.Errorf("firemon: decode design rows: %w", err)
+	}
+	var rows []Row
+	for _, row := range input.Rows {
+		if slices.ContainsFunc(current.Inputs, func(gap DraftGap) bool { return gap.RowKey == row.Key }) {
+			rows = append(rows, row.Row)
+		}
+	}
+	return ReviewedChange{
+		AnalysisID: analysis.ID, Rows: rows, Inputs: current.Inputs, Changes: current.Changes,
+		ModifiedRules: current.Plan.Cost.ModifiedRules, InstanceName: current.InstanceName, Context: inst.Context,
+		InstanceID: inst.ID, PolicyContextID: inst.PolicyContextID, HA: ha, SnapshotID: current.SnapshotID,
+		DeviceID: *inst.DeviceID, Vendor: inst.Vendor, Baseline: proof.BaseDigest, Expected: proof.ResultDigest, Commands: commands,
+	}, nil
 }
 
 func selectedPlan(result DraftResult, id int64) *DraftDevice {

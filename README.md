@@ -3,6 +3,12 @@
 Backend of motor, a network-operations platform. Go, gin, GORM on
 PostgreSQL, Casbin, asynq on Redis.
 
+## Upgrade to v0.3.0
+
+Pair this API with motor-ui v0.3.0. Back up PostgreSQL and the configured snapshot archive, stop the API and workers, then run `motor migrate up` and `motor seed` with the existing settings. The upgrade from v0.2.0 applies migrations 29–36. Restart the API and workers and check `/readyz` before serving the new frontend.
+
+Keep `MOTOR_FIREMON_SNAPSHOT_DIR` pointed at the existing archive. Snapshots made with model 15 can be browsed. To use their source for new designs, preview and import the original configuration against the current snapshot with model 16. Configure the console origin and SMTP relay on both the API and workers to enable password recovery.
+
 ## Run
 
 ```sh

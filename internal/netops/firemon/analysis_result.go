@@ -245,7 +245,7 @@ func (i *inventory) pathOutcome(id int64, p query.Path) (Outcome, bool) {
 	sc := i.scopes[id]
 	oc := Outcome{InstanceID: id, InstanceName: i.names[id], SnapshotID: i.basis[id], View: "wire", FromZone: p.From, ToZone: p.To, Scope: sc.origin, Path: PathEstablished, Verdict: verdict(p.Verdict), Traffic: []string{p.Original.String()}, Rules: []RuleHit{},
 		Allowed: formatTraffic(p.Region(query.OutcomePermit)), Denied: formatTraffic(p.Region(query.OutcomeDeny)), Unmatched: formatTraffic(p.Region(query.OutcomeDefault)), Unknown: formatTraffic(p.Region(query.OutcomeUnknown))}
-	oc.InScope = sc.all || sc.zones[p.From] || sc.zones[p.To] || sc.networks.Overlaps(p.Original.Src) || sc.networks.Overlaps(p.Original.Dst)
+	oc.InScope = sc.all || sc.coversZone(p.From) || sc.coversZone(p.To) || sc.networks.Overlaps(p.Original.Src) || sc.networks.Overlaps(p.Original.Dst)
 	oc.Conditional = len(p.Conditions) > 0
 	translated := p.DestinationNAT != nil || len(p.SourceNAT) > 0
 	if translated || len(p.NATUncertain) > 0 {
@@ -272,7 +272,7 @@ func (i *inventory) appendPathGaps(gaps []designInput, result *RowResult, key st
 	sc := i.scopes[id]
 	for _, kind := range []query.Outcome{query.OutcomeDeny, query.OutcomeDefault} {
 		for _, space := range p.Region(kind).Spaces() {
-			if !sc.all && !sc.zones[p.From] && !sc.zones[p.To] && !sc.networks.ContainsSet(space.Src) && !sc.networks.ContainsSet(space.Dst) {
+			if !sc.all && !sc.coversZone(p.From) && !sc.coversZone(p.To) && !sc.networks.ContainsSet(space.Src) && !sc.networks.ContainsSet(space.Dst) {
 				result.Issues = append(result.Issues, Issue{InstanceID: id, Stage: "locate", Code: "partial_scope"})
 				continue
 			}

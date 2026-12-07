@@ -116,6 +116,7 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	if n.firemon, err = firemon.NewRunner(firemons, n.connections, leases, firemon.ConnectorDialer(), log); err != nil {
 		return nil, fmt.Errorf("netops: %w", err)
 	}
+	n.firemon.SetScheduleAuthorizer(guard.Allowed)
 	n.firemonHandler = firemon.NewHandler(firemons)
 	n.runKinds = map[string]runKind{
 		"diagnostic":          {diagnostic.PermRun, diagnostic.PermRun, n.diagnostics.Stop},
@@ -166,7 +167,7 @@ func deviceAccess(c config.Device) access.Config {
 }
 
 // RegisterRoutes mounts authenticated network resources.
-func (n *Module) RegisterRoutes(r gin.IRoutes) {
+func (n *Module) RegisterRoutes(r gin.IRouter) {
 	guard := n.guard
 	n.registerRuns(r)
 	registerWirelessActions(r, guard, n.wirelessSvc, n.deployments)
@@ -178,6 +179,10 @@ func (n *Module) RegisterRoutes(r gin.IRoutes) {
 	n.circuitHandler.Register(r, guard)
 	n.diagnosticHandler.Register(r, guard)
 	n.deployHandler.Register(r, guard)
+	reviews := r.Group("/firemon", guard.Require(firemon.PermList))
+	n.deployHandler.RegisterFiremonReview(reviews, guard)
+	reviews.POST("/deployments/:id/retry", guard.Require(deploy.PermRetry), guard.Require(deploy.PermCreate), guard.Require(firemon.PermDesign), n.retryFiremonChange)
+	reviews.POST("/deployments/:id/reconcile", guard.Require(deploy.PermExecute), n.reconcileFiremonChange)
 	n.wirelessHandler.Register(r, guard)
 	n.fabricHandler.Register(r, guard)
 	n.firemonHandler.Register(r, guard)

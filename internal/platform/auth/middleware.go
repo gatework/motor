@@ -15,7 +15,8 @@ const keyPrincipal = "auth.principal"
 
 // Principal is the authenticated caller of a request.
 type Principal struct {
-	UserID int64
+	Version int64
+	UserID  int64
 }
 
 // VersionSource returns a user's current auth version and whether the user
@@ -51,7 +52,7 @@ func Middleware(iss *Issuer, versions VersionSource) gin.HandlerFunc {
 			httpx.Fail(c, apperr.ErrUnauthenticated.WithMessage("登录已失效，请重新登录"))
 			return
 		}
-		c.Set(keyPrincipal, Principal{UserID: claims.UserID})
+		c.Set(keyPrincipal, Principal{UserID: claims.UserID, Version: claims.Version})
 		c.Next()
 	}
 }

@@ -46,10 +46,12 @@ func (a *App) Handler() (http.Handler, error) {
 	api := r.Group("/api/v1")
 	authed := api.Group("", auth.Middleware(a.issuer, a.sessions), a.audit.Middleware())
 	iam.NewSessionHandler(a.sessions, a.captchas).Register(api, authed)
+	a.recovery.RegisterHTTP(api)
 	a.iamMe.Register(authed)
 	a.iamAdmin.Register(authed, a.guard)
-	system.NewHandler(system.NewDictionaries(a.db), a.settings, a.audit, system.NewHost("/"), routeLister(r)).
+	system.NewHandler(system.NewDictionaries(a.db), a.settings, a.audit, system.NewHost("/"), routeLister(r), a.sessions.IsAdministrator).
 		Register(api, authed, a.guard)
+	system.RegisterNavigation(authed, a.guard, system.NewNavigation(a.db))
 	a.jobs.Register(authed, a.guard)
 	a.net.RegisterRoutes(authed.Group("/netops"))
 	return r, nil

@@ -45,26 +45,35 @@ func (a *snapshotArchive) Archive(ctx context.Context, p publication) (string, e
 	}
 	return rev, nil
 }
+
 func (a *snapshotArchive) Load(ctx context.Context, revision string) (*fm.Firewall, error) {
-	if len(revision) != sha256.Size*2 {
-		return nil, errors.New("firemon: invalid snapshot revision")
-	}
-	if _, err := hex.DecodeString(revision); err != nil {
-		return nil, fmt.Errorf("firemon: invalid snapshot revision: %w", err)
-	}
-	b, err := a.files.Read(ctx, revision+".json", 6*int64(a.maxBytes)+1024)
+	raw, err := a.read(ctx, revision)
 	if err != nil {
-		return nil, fmt.Errorf("firemon: read snapshot: %w", err)
-	}
-	if string(evidence.DigestOf(b)) != revision {
-		return nil, errors.New("firemon: snapshot digest mismatch")
-	}
-	var raw archivedSource
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, ErrConfigInvalid
+		return nil, err
 	}
 	if raw.Model != fm.ModelVersion {
 		return nil, errors.New("firemon: snapshot model changed; collect again")
 	}
 	return parseConfig(ctx, Instance{Vendor: raw.Vendor, Context: raw.Context}, raw.Text, a.maxBytes)
+}
+
+func (a *snapshotArchive) read(ctx context.Context, revision string) (archivedSource, error) {
+	if len(revision) != sha256.Size*2 {
+		return archivedSource{}, errors.New("firemon: invalid snapshot revision")
+	}
+	if _, err := hex.DecodeString(revision); err != nil {
+		return archivedSource{}, fmt.Errorf("firemon: invalid snapshot revision: %w", err)
+	}
+	b, err := a.files.Read(ctx, revision+".json", 6*int64(a.maxBytes)+1024)
+	if err != nil {
+		return archivedSource{}, fmt.Errorf("firemon: read snapshot: %w", err)
+	}
+	if string(evidence.DigestOf(b)) != revision {
+		return archivedSource{}, errors.New("firemon: snapshot digest mismatch")
+	}
+	var raw archivedSource
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return archivedSource{}, ErrConfigInvalid
+	}
+	return raw, nil
 }

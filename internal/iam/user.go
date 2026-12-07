@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/authz"
@@ -155,7 +157,21 @@ func (s *Users) Update(ctx context.Context, actor, id int64, in UserInput) (User
 	if in.Status == StatusDisabled && (id == actor || s.isBuiltinAdmin(ctx, id)) {
 		return UserView{}, ErrProtectedUser
 	}
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	canReset, err := s.guard.Allowed(ctx, actor, PermUserReset)
+	if err != nil {
+		return UserView{}, err
+	}
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&User{}).Where("id = ?", id)
+		if !canReset {
+			var current User
+			if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Select("email").Take(&current).Error; err != nil {
+				return notFound(err, ErrUserNotFound)
+			}
+			if !strings.EqualFold(current.Email, in.Email) {
+				return apperr.ErrForbidden.WithMessage("更改账户邮箱需要重置密码权限")
+			}
+		}
 		res := tx.Model(&User{}).Where("id = ?", id).Updates(map[string]any{
 			"name":          in.Name,
 			"email":         in.Email,

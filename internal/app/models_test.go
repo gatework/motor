@@ -24,8 +24,8 @@ func TestModels_MatchSchema(t *testing.T) {
 	db := dbtest.New(t)
 	models := []any{
 		&iam.User{}, &iam.Role{}, &iam.UserRole{}, &iam.PermissionNode{}, &iam.RolePermission{},
-		&iam.Department{}, &iam.Post{}, &iam.UserMFA{}, &iam.RecoveryCode{},
-		&system.Dictionary{}, &system.Entry{}, &system.Setting{}, &system.LoginLog{}, &system.OperationLog{},
+		&iam.Department{}, &iam.Post{}, &iam.UserMFA{}, &iam.RecoveryCode{}, &iam.RecoveryRequest{},
+		&system.Dictionary{}, &system.Entry{}, &system.Setting{}, &system.NavigationConfig{}, &system.LoginLog{}, &system.OperationLog{},
 		&job.Job{}, &job.Run{},
 		&device.Device{}, &device.Group{}, &device.SyncState{},
 		&circuit.Circuit{},
@@ -40,7 +40,7 @@ func TestModels_MatchSchema(t *testing.T) {
 		&firemon.Domain{}, &firemon.PolicyContext{}, &firemon.Confirmation{},
 		&firemon.Appliance{}, &firemon.Cluster{}, &firemon.Instance{}, &firemon.Snapshot{},
 		&firemon.Object{}, &firemon.ObjectRef{}, &firemon.Import{}, &firemon.Collection{},
-		&firemon.CollectionTarget{}, &firemon.Request{}, &firemon.Analysis{}, &firemon.Draft{}, &firemon.LifecycleJob{},
+		&firemon.CollectionSchedule{}, &firemon.CollectionTarget{}, &firemon.Request{}, &firemon.Analysis{}, &firemon.Draft{}, &firemon.LifecycleJob{},
 	}
 	for _, m := range models {
 		parsed := &gorm.Statement{DB: db}

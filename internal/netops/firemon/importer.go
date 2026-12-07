@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -14,11 +16,12 @@ import (
 // ImportInput is a configuration uploaded in place of a capture. Complete
 // asserts the text is the whole configuration.
 type ImportInput struct {
-	RequestKey string     `json:"requestKey" binding:"required,uuid"`
-	Text       string     `json:"text" binding:"required"`
-	Filename   string     `json:"filename" binding:"max=255"`
-	Complete   bool       `json:"complete"`
-	CapturedAt *time.Time `json:"capturedAt"`
+	ExpectedSnapshotID *int64     `json:"expectedSnapshotId,omitempty" binding:"omitempty,gte=0"`
+	RequestKey         string     `json:"requestKey" binding:"required,uuid"`
+	Text               string     `json:"text" binding:"required"`
+	Filename           string     `json:"filename" binding:"max=255"`
+	Complete           bool       `json:"complete"`
+	CapturedAt         *time.Time `json:"capturedAt"`
 }
 
 // CreateImport queues an uploaded configuration for parsing. Repeating a
@@ -27,32 +30,47 @@ func (s *Service) CreateImport(ctx context.Context, actor, instanceID int64, in 
 	if len(in.Text) > s.cfg.MaxConfigBytes {
 		return Import{}, ErrConfigTooLarge
 	}
-	inst, err := s.instance(ctx, s.db, instanceID)
-	if err != nil {
-		return Import{}, err
-	}
-	if inst.ArchivedAt != nil {
-		return Import{}, ErrArchived
-	}
 	hash := hashOf(struct {
 		Instance int64
 		In       ImportInput
 	}{instanceID, in})
-	if p, err := prior[Import](ctx, s.db, actor, in.RequestKey, hash); err != nil || p != nil {
-		return deref(p), err
-	}
-	imp := Import{
+	imp := Import{ExpectedSnapshotID: in.ExpectedSnapshotID,
 		InstanceID: instanceID, Status: JobQueued, RequestKey: in.RequestKey, PayloadHash: hash,
 		Filename: in.Filename, Complete: in.Complete, CapturedAt: in.CapturedAt, Source: in.Text,
 		SourceBytes: len(in.Text), CreatedBy: actor,
 	}
-	if err := s.db.WithContext(ctx).Create(&imp).Error; err != nil {
-		return Import{}, writeError(err, ErrKeyReused, ErrInstanceNotFound, "create import")
-	}
-	if err := s.enqueue(ctx, importTask(imp.ID)); err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		inst, err := s.instance(ctx, tx.Clauses(clause.Locking{Strength: "UPDATE"}), instanceID)
+		if err != nil {
+			return err
+		}
+		if p, err := prior[Import](ctx, tx, actor, in.RequestKey, hash); err != nil {
+			return err
+		} else if p != nil {
+			imp = *p
+			return nil
+		}
+		if inst.ArchivedAt != nil {
+			return ErrArchived
+		}
+		if in.ExpectedSnapshotID != nil && *in.ExpectedSnapshotID != deref(inst.CurrentSnapshotID) {
+			return ErrConflict
+		}
+		if err := ensureNoActiveCapture(tx, []int64{instanceID}); err != nil {
+			return err
+		}
+		if err := tx.Create(&imp).Error; err != nil {
+			return writeError(err, ErrKeyReused, ErrInstanceNotFound, "create import")
+		}
+		return nil
+	})
+	if err != nil {
 		return Import{}, err
 	}
 	imp.Source = ""
+	if imp.Status == JobQueued {
+		return imp, s.enqueue(ctx, importTask(imp.ID))
+	}
 	return imp, nil
 }
 
@@ -117,7 +135,7 @@ func (r *Runner) runImport(ctx context.Context, id int64) (int64, error) {
 		return 0, err
 	}
 	return r.publish(ctx, publication{
-		inst: inst, text: imp.Source, complete: imp.Complete, origin: OriginImport, capturedAt: imp.CapturedAt,
+		expectedSnapshotID: imp.ExpectedSnapshotID, inst: inst, text: imp.Source, complete: imp.Complete, origin: OriginImport, capturedAt: imp.CapturedAt,
 	})
 }
 

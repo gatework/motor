@@ -25,6 +25,9 @@ import (
 
 // CollectionInput asks to log in to, or capture from, a set of instances.
 type CollectionInput struct {
+	BatchKey    string `json:"batchKey,omitempty" binding:"omitempty,uuid"`
+	retryOf     *int64
+	attempt     int
 	RequestKey  string         `json:"requestKey" binding:"required,uuid"`
 	Kind        CollectionKind `json:"kind" binding:"required,oneof=login_test capture"`
 	InstanceIDs []int64        `json:"instanceIds" binding:"required,min=1,dive,gt=0"`
@@ -54,27 +57,39 @@ func (s *Service) CreateCollection(ctx context.Context, actor int64, in Collecti
 		return Collection{}, ErrTooManyTargets.WithMessage(fmt.Sprintf("一次最多采集 %d 台防火墙", s.cfg.MaxCollectionTargets))
 	}
 	hash := hashOf(struct {
-		Kind CollectionKind
-		IDs  []int64
-	}{in.Kind, ids})
+		Kind     CollectionKind
+		IDs      []int64
+		BatchKey string `json:",omitempty"`
+		RetryOf  *int64 `json:",omitempty"`
+	}{in.Kind, ids, in.BatchKey, in.retryOf})
 	if p, err := prior[Collection](ctx, s.db, actor, in.RequestKey, hash); err != nil {
 		return Collection{}, err
 	} else if p != nil {
 		return *p, s.enqueuePending(ctx, p.ID)
 	}
 
-	c := Collection{
+	c := Collection{BatchKey: in.BatchKey, RetryOf: in.retryOf, Attempt: max(1, in.attempt),
 		Kind: in.Kind, Status: CollectionQueued, RequestKey: in.RequestKey, PayloadHash: hash,
 		TargetCount: len(ids), CreatedBy: actor,
 	}
 	var targets []CollectionTarget
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var insts []Instance
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id IN ?", ids).Order("id").Find(&insts).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&insts).Error; err != nil {
 			return fmt.Errorf("firemon: collection instances: %w", err)
 		}
 		if len(insts) != len(ids) {
 			return ErrInstanceNotFound
+		}
+		// A concurrent retry can finish between the initial lookup and the instance lock.
+		if p, err := prior[Collection](ctx, tx, actor, in.RequestKey, hash); err != nil {
+			return err
+		} else if p != nil {
+			c = *p
+			return nil
+		}
+		if err := ensureCollectionAvailable(tx, in.Kind, ids); err != nil {
+			return err
 		}
 		for _, inst := range insts {
 			if inst.ArchivedAt != nil {
@@ -99,6 +114,34 @@ func (s *Service) CreateCollection(ctx context.Context, actor int64, in Collecti
 		return Collection{}, err
 	}
 	return c, s.enqueuePending(ctx, c.ID)
+}
+
+func ensureCollectionAvailable(tx *gorm.DB, kind CollectionKind, ids []int64) error {
+	if kind != CollectCapture {
+		return nil
+	}
+	var imports int64
+	err := tx.Model(&Import{}).Where("instance_id IN ? AND status IN ?", ids, []JobStatus{JobQueued, JobRunning}).Count(&imports).Error
+	if err != nil {
+		return err
+	}
+	if imports > 0 {
+		return ErrConflict.WithMessage("设备有尚未完成的配置导入")
+	}
+	return ensureNoActiveCapture(tx, ids)
+}
+
+func ensureNoActiveCapture(tx *gorm.DB, ids []int64) error {
+	var busy int64
+	err := tx.Model(&CollectionTarget{}).Joins("JOIN firemon_collections c ON c.id=firemon_collection_targets.collection_id").
+		Where("c.kind=? AND firemon_collection_targets.instance_id IN ? AND firemon_collection_targets.status IN ?", CollectCapture, ids, []TargetStatus{TargetPending, TargetRunning}).Count(&busy).Error
+	if err != nil {
+		return err
+	}
+	if busy > 0 {
+		return ErrConflict.WithMessage("设备已有未完成的配置采集任务")
+	}
+	return nil
 }
 
 // enqueuePending repairs partial queue publication using the original per-target task IDs.

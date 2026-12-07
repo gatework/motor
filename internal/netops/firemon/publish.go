@@ -18,15 +18,55 @@ import (
 
 const insertBatch = 1000
 
-func parserVersion() string { return fmt.Sprintf("firemon/v0.23.0-model%d", fm.ModelVersion) }
+func parserVersion() string { return fmt.Sprintf("firemon/v0.24.0-model%d", fm.ModelVersion) }
+
+func (s Snapshot) usesCurrentParser() bool {
+	// The pre-release console used v0.24.0's model 16 with the previous SDK label.
+	return s.ParserVersion == parserVersion() || (fm.ModelVersion == 16 && s.ParserVersion == "firemon/v0.23.0-model16")
+}
 
 // publication is a configuration to turn into a snapshot.
 type publication struct {
-	inst       Instance
-	text       string
-	complete   bool
-	origin     Origin
-	capturedAt *time.Time
+	expectedSnapshotID *int64
+	inst               Instance
+	text               string
+	complete           bool
+	origin             Origin
+	capturedAt         *time.Time
+}
+
+func (p publication) observationTime(tx *gorm.DB, lock Instance, now time.Time) (time.Time, error) {
+	if p.capturedAt != nil {
+		return *p.capturedAt, nil
+	}
+	if p.origin != OriginImport || deref(p.expectedSnapshotID) == 0 || lock.BasisObservedAt == nil {
+		return now, nil
+	}
+	var previous Snapshot
+	if err := tx.Select("parser_version", "source_digest").Take(&previous, *p.expectedSnapshotID).Error; err != nil {
+		return time.Time{}, fmt.Errorf("firemon: load prior import basis: %w", err)
+	}
+	if previous.ParserVersion != parserVersion() && previous.SourceDigest == string(evidence.DigestString(p.text)) {
+		// Re-parsing the same archived input preserves the last observation time.
+		return *lock.BasisObservedAt, nil
+	}
+	return now, nil
+}
+
+func lockPublication(tx *gorm.DB, p publication) (Instance, error) {
+	var lock Instance
+	err := tx.Select("id", "current_snapshot_id", "version", "archived_at", "last_observed_at", "basis_observed_at", "last_incomplete_capture_at").
+		Clauses(clause.Locking{Strength: "UPDATE"}).Take(&lock, p.inst.ID).Error
+	if err != nil {
+		return lock, notFound(err, ErrInstanceNotFound, "lock snapshot owner")
+	}
+	if lock.ArchivedAt != nil {
+		return lock, ErrArchived
+	}
+	if p.expectedSnapshotID != nil && *p.expectedSnapshotID != deref(lock.CurrentSnapshotID) {
+		return lock, ErrConflict
+	}
+	return lock, nil
 }
 
 // publish archives each configuration by revision. Only a complete observation
@@ -49,15 +89,12 @@ func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 
 	var id int64
 	err = r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var lock Instance
-		if err := tx.Select("id", "current_snapshot_id", "version", "archived_at", "last_observed_at", "basis_observed_at", "last_incomplete_capture_at").Clauses(clause.Locking{Strength: "UPDATE"}).Take(&lock, p.inst.ID).Error; err != nil {
-			return notFound(err, ErrInstanceNotFound, "lock snapshot owner")
-		}
-		if lock.ArchivedAt != nil {
-			return ErrArchived
+		lock, err := lockPublication(tx, p)
+		if err != nil {
+			return err
 		}
 		var existing Snapshot
-		err := tx.Select("id").Take(&existing, "instance_id = ? AND revision = ?", p.inst.ID, revision).Error
+		err = tx.Select("id").Take(&existing, "instance_id = ? AND revision = ?", p.inst.ID, revision).Error
 		switch {
 		case err == nil:
 			id = existing.ID
@@ -68,9 +105,9 @@ func (r *Runner) publish(ctx context.Context, p publication) (int64, error) {
 		default:
 			return fmt.Errorf("firemon: find snapshot: %w", err)
 		}
-		observed := r.svc.now()
-		if p.capturedAt != nil {
-			observed = *p.capturedAt
+		observed, err := p.observationTime(tx, lock, r.svc.now())
+		if err != nil {
+			return err
 		}
 		changes := map[string]any{}
 		if lock.LastObservedAt == nil || !observed.Before(*lock.LastObservedAt) {

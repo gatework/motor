@@ -12,6 +12,14 @@ database:
 auth:
   token_ttl: 8h
   captcha_enabled: true
+# Enable email password recovery by setting the console origin, relay and sender.
+# API and worker must use the same settings. Credentials belong in
+# MOTOR_RECOVERY_SMTP_USERNAME and MOTOR_RECOVERY_SMTP_PASSWORD.
+recovery:
+  public_origin: ""       # e.g. https://motor.example.org
+  smtp_address: ""        # e.g. smtp.example.org:587
+  smtp_from: ""           # e.g. motor@example.org
+  smtp_mode: starttls     # starttls, tls (implicit TLS), or loopback (local test relay)
 log:
   level: info
   format: json

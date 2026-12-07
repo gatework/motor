@@ -230,6 +230,28 @@ func (s *MFA) Verify(ctx context.Context, userID int64, code, recovery string) e
 	})
 }
 
+// verifySignIn holds the account version and factor consumption together.
+// Losing a concurrent claim rolls back the OTP counter or recovery-code use.
+func (s *MFA) verifySignIn(ctx context.Context, challenge mfaChallenge, in MFAInput, claim func() error) (string, error) {
+	var user User
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "username", "status", "auth_version").Take(&user, challenge.UserID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMFAChallenge
+			}
+			return err
+		}
+		if user.AuthVersion != challenge.AuthVersion || user.Status != StatusActive {
+			return ErrMFAChallenge
+		}
+		if err := s.verifyLocked(tx, user.ID, in.Code, in.RecoveryCode); err != nil {
+			return err
+		}
+		return claim()
+	})
+	return user.Username, err
+}
+
 func (s *MFA) verifyLocked(tx *gorm.DB, userID int64, code, recovery string) error {
 	if s.box == nil {
 		return ErrMFAUnavailable

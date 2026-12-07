@@ -68,12 +68,13 @@ func ConnectorDialer() Dialer {
 
 // Runner executes Firemon tasks in the worker.
 type Runner struct {
-	svc      *Service
-	store    *snapshotArchive
-	resolver Resolver
-	leases   Leaser
-	dial     Dialer
-	log      *slog.Logger
+	scheduleAllowed func(context.Context, int64, string) (bool, error)
+	svc             *Service
+	store           *snapshotArchive
+	resolver        Resolver
+	leases          Leaser
+	dial            Dialer
+	log             *slog.Logger
 }
 
 // NewRunner returns the task runner. It opens the snapshot directory.
@@ -95,6 +96,7 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 	mux.HandleFunc(TypeAnalyze, r.analyzeTask)
 	mux.HandleFunc(TypeDesign, r.designTask)
 	mux.HandleFunc(typeLifecycle, r.lifecycleTask)
+	mux.HandleFunc(typeCollectionSchedule, r.runCollectionSchedules)
 	mux.HandleFunc(TypeRecover, r.recover)
 	mux.HandleFunc(TypeDiscover, r.discoverTask)
 }
@@ -103,6 +105,7 @@ func (r *Runner) Register(mux *asynq.ServeMux) {
 // firewalls the device inventory holds.
 func (r *Runner) Schedule() []*asynq.PeriodicTaskConfig {
 	return []*asynq.PeriodicTaskConfig{
+		task.Maintenance(typeCollectionSchedule, "1m", 50*time.Second),
 		task.Maintenance(TypeRecover, "1m", 50*time.Second),
 		task.Maintenance(TypeDiscover, "5m", 4*time.Minute),
 	}

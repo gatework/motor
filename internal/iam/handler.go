@@ -87,6 +87,7 @@ func (h *SessionHandler) completeMFA(c *gin.Context) {
 		Challenge:    req.ChallengeToken,
 		Code:         req.Code,
 		RecoveryCode: req.RecoveryCode,
+		UserAgent:    c.Request.UserAgent(),
 		ClientIP:     c.ClientIP(),
 	})
 	httpx.Respond(c, tok, err)
@@ -111,7 +112,7 @@ func (h *SessionHandler) refresh(c *gin.Context) {
 		httpx.Fail(c, apperr.ErrUnauthenticated)
 		return
 	}
-	tok, err := h.sessions.Refresh(c.Request.Context(), p.UserID)
+	tok, err := h.sessions.Refresh(p)
 	if err != nil {
 		httpx.Fail(c, err)
 		return

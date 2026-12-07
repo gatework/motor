@@ -131,6 +131,209 @@ paths:
         '200': {description: Durable release receipt with the occurrence, previous holder and cause, operator, reason and release time}
         '409': {description: The displayed occurrence is no longer the current quarantine}
         default: {$ref: '#/components/responses/Failure'}
+  /firemon/appliances/{id}/connection:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getFiremonApplianceConnection
+      description: Requires FireMon list and device query grants. The path identifies an appliance.
+      responses:
+        '200': {$ref: '#/components/responses/ApplianceConnection'}
+        default: {$ref: '#/components/responses/Failure'}
+    put:
+      operationId: updateFiremonApplianceConnection
+      description: Requires FireMon list and device connection grants. Send the current override version, or zero for the first override.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, protocol]
+              properties:
+                version: {type: integer, minimum: 0}
+                profile: {type: string, maxLength: 32}
+                protocol: {enum: [ssh,telnet]}
+                port: {type: integer, minimum: 0, maximum: 65535}
+      responses:
+        '200': {$ref: '#/components/responses/ApplianceConnection'}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/drafts/{id}/deployments:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: prepareFiremonDeployment
+      description: Requires network:firemon:design and network:deploy:create. The server rechecks the current draft revision, active instance and verified commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version,instanceId,requestKey,title]
+              properties:
+                version: {type: integer, minimum: 1}
+                instanceId: {type: integer, minimum: 1}
+                requestKey: {type: string, format: uuid}
+                title: {type: string, minLength: 1, maxLength: 200}
+      responses:
+        '200': {$ref: '#/components/responses/FiremonDeployment'}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments/options:
+    get:
+      operationId: getFiremonDeploymentOptions
+      description: Requires network:firemon:list and network:deploy:list.
+      responses:
+        '200':
+          description: Execution switch and operational limits
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [enabled,maxTargets,maxScriptBytes,targetTimeoutSeconds]
+                        properties:
+                          enabled: {type: boolean}
+                          maxTargets: {type: integer}
+                          maxScriptBytes: {type: integer}
+                          targetTimeoutSeconds: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments:
+    get:
+      operationId: listFiremonDeployments
+      description: Requires network:firemon:list and network:deploy:list. The server restricts both the total and each page to firemon-policy deployments.
+      parameters:
+        - {name: pageIndex, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 20}}
+        - {name: keyword, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string}}
+        - {name: mine, in: query, schema: {type: boolean}}
+      responses:
+        '200':
+          description: Matching policies ordered by descending ID
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [list,count,pageIndex,pageSize]
+                        properties:
+                          list: {type: array, items: {$ref: '#/components/schemas/FiremonDeployment'}}
+                          count: {type: integer}
+                          pageIndex: {type: integer}
+                          pageSize: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getFiremonDeployment
+      description: Requires network:firemon:list and network:deploy:query. A foreign deployment returns 404.
+      responses:
+        '200':
+          description: Managed policy deployment, targets and events
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        allOf:
+                          - {$ref: '#/components/schemas/FiremonDeployment'}
+                          - properties:
+                              targets: {type: array, items: {$ref: '#/components/schemas/FiremonTarget'}}
+                              events:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    id: {type: integer}
+                                    actorId: {type: [integer,'null']}
+                                    action: {type: string}
+                                    detail: {type: string}
+                                    createdAt: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments/{id}/targets/{targetId}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {name: targetId, in: path, required: true, schema: {type: integer, minimum: 1}}
+    get:
+      operationId: getFiremonDeploymentTarget
+      description: Requires network:firemon:list and network:deploy:query. Both identifiers must match a single FireMon deployment.
+      responses:
+        '200':
+          description: Target output and per-command receipts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        allOf:
+                          - {$ref: '#/components/schemas/FiremonTarget'}
+                          - properties:
+                              output: {type: string}
+                              receipts:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    id: {type: integer}
+                                    step: {type: integer}
+                                    command: {type: string}
+                                    output: {type: string}
+                                    complete: {type: boolean}
+                                    writeUnconfirmed: {type: boolean}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments/{id}/approval:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      operationId: approveFiremonDeployment
+      description: Requires network:firemon:list and network:deploy:approve. Creator and latest editor cannot approve. Approval advances the bound revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version,windowStart,windowEnd]
+              properties:
+                version: {type: integer,minimum: 1}
+                windowStart: {type: string,format: date-time}
+                windowEnd: {type: string,format: date-time}
+      responses:
+        '200': {$ref: '#/components/responses/FiremonDeployment'}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments/{id}/execute:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: executeFiremonDeployment
+      description: Requires network:firemon:list and network:deploy:execute. The approved version and current time window are checked before queuing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: {type: integer,minimum: 1}
+      responses:
+        '200': {$ref: '#/components/responses/FiremonAccepted'}
+        default: {$ref: '#/components/responses/Failure'}
+  /firemon/deployments/{id}/cancel:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: cancelFiremonDeployment
+      description: Requires network:firemon:list and network:deploy:cancel. Cancellation uses the current persisted deployment and target states.
+      responses:
+        '200': {$ref: '#/components/responses/FiremonAccepted'}
+        default: {$ref: '#/components/responses/Failure'}
   /firemon/appliances:
     get:
       operationId: listFiremonAppliances
@@ -376,6 +579,45 @@ components:
         code: {type: integer}
         msg: {type: string}
         reason: {type: string}
+    FiremonDeployment:
+      type: object
+      required: [id,templateId,risk,version,title,status,createdBy,approvedBy,windowStart,windowEnd]
+      properties:
+        id: {type: integer}
+        templateId: {const: firemon-policy}
+        risk: {const: high}
+        title: {type: string}
+        version: {type: integer}
+        status: {enum: [draft,scheduled,queued,running,succeeded,partially_failed,failed,uncertain,cancelled]}
+        createdBy: {type: integer}
+        lastEditorId: {type: [integer,'null']}
+        approvedBy: {type: [integer,'null']}
+        windowStart: {type: [string,'null'],format: date-time}
+        windowEnd: {type: [string,'null'],format: date-time}
+        targetCount: {type: integer}
+        cancelRequested: {type: boolean}
+        createdAt: {type: string,format: date-time}
+    FiremonTarget:
+      type: object
+      required: [id,deploymentId,deviceId,profile,status,script,scriptSha256]
+      properties:
+        id: {type: integer}
+        deploymentId: {type: integer}
+        deviceId: {type: integer}
+        deviceName: {type: string}
+        deviceIp: {type: string}
+        profile: {type: string}
+        status: {type: string}
+        script: {type: string}
+        scriptSha256: {type: string}
+        attempted: {type: boolean}
+        errorCode: {type: string}
+        managed:
+          type: object
+          properties:
+            sourceId: {type: integer}
+            sourceVersion: {type: integer}
+            kind: {const: firemon-policy}
     RunKind:
       type: string
       enum: [diagnostic,deployment,fabric.change,fabric.collection,wireless.collection,firemon.import,firemon.collection,firemon.analysis,firemon.draft]
@@ -389,6 +631,43 @@ components:
         createdAt: {type: string,format: date-time}
         finishedAt: {type: [string,'null'],format: date-time}
   responses:
+    FiremonDeployment:
+      description: Current managed policy deployment revision
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Envelope'}
+              - properties:
+                  data: {$ref: '#/components/schemas/FiremonDeployment'}
+    FiremonAccepted:
+      description: Operation accepted
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Envelope'}
+    ApplianceConnection:
+      description: Effective device connection and override revision
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Envelope'}
+              - properties:
+                  data:
+                    type: object
+                    required: [deviceId,version,profile,profileSource,inferredProfile,protocol,port,readReady,writeReady,reason,writeReason]
+                    properties:
+                      deviceId: {type: integer}
+                      version: {type: integer}
+                      profile: {type: string}
+                      profileSource: {type: string}
+                      inferredProfile: {type: string}
+                      protocol: {type: string}
+                      port: {type: integer}
+                      readReady: {type: boolean}
+                      writeReady: {type: boolean}
+                      reason: {type: string}
+                      writeReason: {type: string}
     Failure:
       description: HTTP status equals code. Branch on reason. Version conflicts use 409, unauthorized operations use 403, absent or inaccessible owned records use 404.
       content:

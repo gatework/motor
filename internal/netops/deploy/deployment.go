@@ -92,12 +92,13 @@ type Resolver interface {
 
 // Service manages deployments.
 type Service struct {
-	db        *gorm.DB
-	tasks     *asynq.Client
-	inspector *asynq.Inspector
-	resolver  Resolver
-	cfg       Config
-	now       func() time.Time
+	reviewKind ManagedKind // immutable constraint for a domain review handler
+	db         *gorm.DB
+	tasks      *asynq.Client
+	inspector  *asynq.Inspector
+	resolver   Resolver
+	cfg        Config
+	now        func() time.Time
 }
 
 // NewService returns the deployment service.
@@ -118,7 +119,7 @@ func (s *Service) Options() map[string]any {
 
 // List returns one page of deployments, newest first.
 func (s *Service) List(ctx context.Context, actor int64, f Filter) (page.Result[Deployment], error) {
-	q := s.db.WithContext(ctx).Model(&Deployment{})
+	q := s.reviewRows(s.db.WithContext(ctx)).Model(&Deployment{})
 	if f.Keyword != "" {
 		q = q.Where("title ILIKE ?", database.Like(f.Keyword))
 	}
@@ -169,7 +170,12 @@ func (s *Service) TargetReference(ctx context.Context, deviceID, targetID int64)
 func (s *Service) Target(ctx context.Context, deploymentID, targetID int64) (TargetDetail, error) {
 	var out TargetDetail
 	db := s.db.WithContext(ctx)
-	err := db.Take(&out.Target, "id = ? AND deployment_id = ?", targetID, deploymentID).Error
+	target := db.Where("id = ? AND deployment_id = ?", targetID, deploymentID)
+	if s.reviewKind != "" {
+		parents := s.reviewRows(db).Model(&Deployment{}).Select("id")
+		target = target.Where("deployment_id IN (?)", parents)
+	}
+	err := target.Take(&out.Target).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return TargetDetail{}, ErrTargetNotFound
 	}
@@ -185,7 +191,8 @@ func (s *Service) Target(ctx context.Context, deploymentID, targetID int64) (Tar
 // Create records a deployment. Repeating a request with the same key and
 // content returns the deployment created the first time.
 func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment, error) {
-	if !s.Enabled() {
+	// A reviewed FireMon draft records evidence only. Execute checks the live execution switch.
+	if !s.Enabled() && (in.managed == nil || in.managed.Kind != ManagedFiremonPolicy) {
 		return Deployment{}, ErrDisabled
 	}
 	hash := payloadHash(in)
@@ -212,6 +219,20 @@ func (s *Service) Create(ctx context.Context, actor int64, in Input) (Deployment
 		d.Risk = in.template.Risk
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if in.managed != nil {
+			d.RetryOfID = in.managed.RetryOfID
+		}
+		if in.managed != nil && in.managed.SourceOrderID != nil {
+			var source Deployment
+			lookup := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ? AND created_by = ? AND template_id = ? AND status = ?", *in.managed.SourceOrderID, actor, ManagedFiremonPolicy, StatusReturned).Select("id").Take(&source)
+			if errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			if lookup.Error != nil {
+				return fmt.Errorf("deploy: check returned order: %w", lookup.Error)
+			}
+			d.SourceOrderID = &source.ID
+		}
 		if err := tx.Create(&d).Error; err != nil {
 			if database.IsDuplicate(err) {
 				return ErrKeyReused.WithMessage("请求正在处理，请刷新后重试")
@@ -269,6 +290,11 @@ func (s *Service) Update(ctx context.Context, actor, id int64, in Input) (Deploy
 // Execute queues a draft or scheduled deployment now.
 func (s *Service) Execute(ctx context.Context, actor, id, version int64) error {
 	if !s.Enabled() {
+		if s.reviewKind != "" {
+			if _, err := s.load(s.db.WithContext(ctx).Select("id"), id); err != nil {
+				return err
+			}
+		}
 		return ErrDisabled
 	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -426,9 +452,16 @@ func (s *Service) prepare(ctx context.Context, in []TargetInput, tpl *Template) 
 	return out, nil
 }
 
+func (s *Service) reviewRows(db *gorm.DB) *gorm.DB {
+	if s.reviewKind != "" {
+		return db.Where("template_id = ?", s.reviewKind)
+	}
+	return db
+}
+
 func (s *Service) load(db *gorm.DB, id int64) (Deployment, error) {
 	var d Deployment
-	err := db.Take(&d, id).Error
+	err := s.reviewRows(db).Take(&d, id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Deployment{}, ErrNotFound
 	}

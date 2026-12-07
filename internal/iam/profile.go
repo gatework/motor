@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/database"
@@ -29,9 +31,10 @@ type Profile struct {
 
 // ProfileInput is what users may change about themselves.
 type ProfileInput struct {
-	Name  string `json:"name" binding:"max=64"`
-	Email string `json:"email" binding:"omitempty,email,max=128"`
-	Phone string `json:"phone" binding:"max=32"`
+	CurrentPassword string `json:"currentPassword" binding:"max=128"`
+	Name            string `json:"name" binding:"max=64"`
+	Email           string `json:"email" binding:"omitempty,email,max=128"`
+	Phone           string `json:"phone" binding:"max=32"`
 }
 
 // AvatarStore saves an uploaded avatar and returns its URL.
@@ -80,10 +83,18 @@ func (s *Profiles) Get(ctx context.Context, userID int64) (Profile, error) {
 
 // Update changes the user's own contact details.
 func (s *Profiles) Update(ctx context.Context, userID int64, in ProfileInput) error {
-	res := s.db.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Updates(map[string]any{
-		"name": in.Name, "email": in.Email, "phone": in.Phone, "updated_by": userID, "updated_at": time.Now(),
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var account User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "email", "password_hash").Take(&account, userID).Error; err != nil {
+			return notFound(err, ErrUserNotFound)
+		}
+		if !strings.EqualFold(account.Email, in.Email) && bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(in.CurrentPassword)) != nil {
+			return ErrPassword
+		}
+		return database.Affected(tx.Model(&account).Updates(map[string]any{
+			"name": in.Name, "email": in.Email, "phone": in.Phone, "updated_by": userID, "updated_at": time.Now(),
+		}), ErrUserNotFound)
 	})
-	return database.Affected(res, ErrUserNotFound)
 }
 
 // ChangePassword checks the old password, sets the new one, revokes every
@@ -96,7 +107,7 @@ func (s *Profiles) ChangePassword(ctx context.Context, userID int64, oldPassword
 	var version int64
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var u User
-		if err := tx.Select("password_hash").Take(&u, userID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("password_hash").Take(&u, userID).Error; err != nil {
 			return notFound(err, ErrUserNotFound)
 		}
 		if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(oldPassword)) != nil {
