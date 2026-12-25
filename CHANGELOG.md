@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-25
+
+- Use `netops/set/ipset` for Firemon network fields. Each field accepts a single address, CIDR or full range. Reject scoped addresses and comma lists before building a protected network.
+- Require Go 1.27.5 in the module and container builds. Update golang.org/x/net to v0.64.0 for GO-2026-7051.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

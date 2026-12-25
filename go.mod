@@ -5,13 +5,13 @@ go 1.27.5
 require (
 	github.com/casbin/casbin/v3 v3.11.0
 	github.com/gatework/expect v0.7.0
-	github.com/gatework/fabric v0.21.1
-	github.com/gatework/firemon v0.24.0
+	github.com/gatework/fabric v0.22.0
+	github.com/gatework/firemon v0.25.0
 	github.com/gatework/go-netdisco v0.1.2
 	github.com/gatework/go-zabbix v0.5.0
 	github.com/gatework/net-connector v0.21.0
-	github.com/gatework/netops v0.24.0
-	github.com/gatework/wireless v0.16.2
+	github.com/gatework/netops v0.26.0
+	github.com/gatework/wireless v0.17.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-redis/redis_rate/v10 v10.0.1
@@ -30,7 +30,6 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
-	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sync v0.25.0
 	gorm.io/driver/postgres v1.6.3
