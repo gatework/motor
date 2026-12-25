@@ -1,5 +1,5 @@
 # Development image: source is mounted; the container builds and runs it.
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        curl iputils-ping mtr-tiny traceroute iperf3 openssh-client inetutils-telnet \
