@@ -14,6 +14,7 @@ import (
 	finv "github.com/gatework/firemon/inventory"
 
 	"github.com/gatework/motor/internal/netops/device"
+	"github.com/gatework/netops/set/ipset"
 )
 
 func readConfig(t *testing.T, name string) string {
@@ -38,18 +39,18 @@ func TestRangeFormat(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
 			t.Parallel()
-			r, err := parseRange(tt.in)
+			r, err := ipset.ParseRange(tt.in)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := formatRange(r); got != tt.want {
-				t.Fatalf("formatRange(parseRange(%q)) = %q, want %q", tt.in, got, tt.want)
+			if got := r.String(); got != tt.want {
+				t.Fatalf("ipset.ParseRange(%q).String() = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
-	for _, bad := range []string{"", "x", "192.0.2.9-192.0.2.1", "300.0.0.1/8"} {
-		if _, err := parseRange(bad); err == nil {
-			t.Errorf("parseRange(%q) succeeded", bad)
+	for _, bad := range []string{"", "x", "192.0.2.9-192.0.2.1", "300.0.0.1/8", "any", "fe80::1%en0", "192.0.2.1,192.0.2.2"} {
+		if _, err := ipset.ParseRange(bad); err == nil {
+			t.Errorf("ipset.ParseRange(%q) succeeded", bad)
 		}
 	}
 }
@@ -312,11 +313,11 @@ func FuzzParseRange(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		r, err := parseRange(s)
+		r, err := ipset.ParseRange(s)
 		if err != nil {
 			return
 		}
-		back, err := parseRange(formatRange(r))
+		back, err := ipset.ParseRange(r.String())
 		if err != nil {
 			t.Fatalf("round trip of %q: %v", s, err)
 		}
