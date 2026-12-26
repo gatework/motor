@@ -199,7 +199,13 @@ func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, err
 	if !s.State().Writable {
 		return res, failure.New(failure.CodeUnsupported, "access: device refuses writes")
 	}
+	// Check every command before sending the first line. A raw script
+	// cannot establish or attest ownership of a candidate configuration.
+	_, candidate := driver.As[driver.Committer](s.Driver())
 	for _, cmd := range script {
+		if candidate && !connector.ReadOnly(s.Driver(), cmd.Text) {
+			return res, failure.New(failure.CodeUnsupported, "access: script").Because("candidate_control")
+		}
 		if err := cmd.Validate(); err != nil {
 			return res, err
 		}
@@ -230,6 +236,9 @@ func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, err
 
 // ReadResponse returns the accepted exchange with its observed closing prompt.
 func (s *Session) ReadResponse(ctx context.Context, cmd string) (terminal.Response, error) {
+	if !connector.ReadOnly(s.Driver(), cmd) {
+		return terminal.Response{}, failure.New(failure.CodeUnsupported, "access: readback").Because("not_read_only")
+	}
 	r, err := s.Run(ctx, terminal.Command{Text: cmd})
 	if err != nil {
 		return terminal.Response{}, err
@@ -238,24 +247,4 @@ func (s *Session) ReadResponse(ctx context.Context, cmd string) (terminal.Respon
 		return terminal.Response{}, failure.New(failure.CodeIncomplete, "access: readback incomplete")
 	}
 	return r, nil
-}
-
-// CommitScript runs a candidate transaction through the platform's commit procedure.
-func (s *Session) CommitScript(ctx context.Context, script Script) (Result, error) {
-	body := make([]string, len(script))
-	for i, cmd := range script {
-		body[i] = cmd.Text
-	}
-	before := s.counter.bytes.Load()
-	rec, err := s.Commit(ctx, body, driver.CommitOptions{})
-	result := Result{}
-	for _, resp := range rec.Responses {
-		result.Attempts = append(result.Attempts, Attempt{Command: resp.Command, Output: resp.Raw, Complete: resp.OK() && resp.Prompt != ""})
-	}
-	// The procedure can have sent candidate lines before losing its response.
-	result.Attempts = append(result.Attempts, Attempt{Command: "commit", Written: int(s.counter.bytes.Load() - before), WriteUnconfirmed: err != nil, Complete: err == nil})
-	if err == nil {
-		result.Accepted = len(script)
-	}
-	return result, err
 }
