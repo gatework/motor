@@ -297,6 +297,11 @@
     "name": "连接设置"
   },
   {
+    "key": "network:device:confirm-identity",
+    "parent": "network:device",
+    "name": "核验设备身份"
+  },
+  {
     "key": "network:device-group",
     "parent": "network",
     "name": "设备分组"
@@ -575,5 +580,20 @@
     "key": "network:run:list",
     "parent": "network:run",
     "name": "查看"
+  },
+  {
+    "key": "network:assurance",
+    "parent": "network",
+    "name": "联合诊断"
+  },
+  {
+    "key": "network:assurance:query",
+    "parent": "network:assurance",
+    "name": "详情"
+  },
+  {
+    "key": "network:assurance:edit",
+    "parent": "network:assurance",
+    "name": "修改"
   }
 ]

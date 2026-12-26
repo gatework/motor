@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/auth"
 	"github.com/gatework/motor/internal/platform/authz"
 	"github.com/gatework/motor/internal/platform/csvx"
@@ -131,12 +130,7 @@ func (h *Handler) zabbixHosts(c *gin.Context) {
 }
 
 func (h *Handler) zabbixItems(c *gin.Context) {
-	hostID := c.Param("hostId")
-	if _, err := strconv.ParseUint(hostID, 10, 64); err != nil {
-		httpx.Fail(c, apperr.ErrInvalid.WithMessage("hostId 必须是数字"))
-		return
-	}
-	res, err := h.circuits.ZabbixItems(c.Request.Context(), hostID, c.Query("keyword"))
+	res, err := h.circuits.ZabbixItems(c.Request.Context(), HostID(c.Param("hostId")), c.Query("keyword"))
 	httpx.Respond(c, res, err)
 }
 

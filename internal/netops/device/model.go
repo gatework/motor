@@ -32,7 +32,12 @@ const (
 type Device struct {
 	ID int64 `json:"id"`
 
-	// Discovered facts, overwritten by every sync.
+	// A conflicting observation never replaces an approved serial silently.
+	IdentityGeneration int64  `json:"identityGeneration" gorm:"default:1"`
+	IdentityConflict   bool   `json:"identityConflict"`
+	PendingSerial      string `json:"pendingSerial"`
+
+	// Discovered facts, updated by successful, unambiguous syncs.
 	IP               string         `json:"ip"`
 	Name             string         `json:"name"`
 	Hostname         string         `json:"hostname"`

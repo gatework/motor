@@ -74,6 +74,7 @@ const (
 
 // Member is the fabric of one leaf, border or spine.
 type Member struct {
+	Generation  int64        `gorm:"->" json:"generation"`
 	DeviceID    int64        `gorm:"primaryKey"`
 	FabricID    *int64       `json:"fabricId"`
 	Source      MemberSource `json:"source"`
@@ -89,14 +90,18 @@ func (Member) TableName() string { return "fabric_members" }
 
 // Observation is the latest usable evidence of one dimension of one device.
 type Observation struct {
-	DeviceID      int64           `gorm:"primaryKey"`
-	Dimension     string          `gorm:"primaryKey"`
-	Status        string          `json:"status"`
-	Data          json.RawMessage `gorm:"column:observation;serializer:json"`
-	ObservedAt    time.Time       `json:"observedAt"`
-	CollectionID  *int64          `json:"collectionId"`
-	AttemptedAt   time.Time       `json:"attemptedAt"`
-	AttemptStatus string          `json:"attemptStatus"`
+	FabricID            int64           `json:"fabricId"`
+	MemberGeneration    int64           `json:"memberGeneration"`
+	IdentityGeneration  int64           `json:"identityGeneration"`
+	AttemptCollectionID *int64          `json:"attemptCollectionId"`
+	DeviceID            int64           `gorm:"primaryKey"`
+	Dimension           string          `gorm:"primaryKey"`
+	Status              string          `json:"status"`
+	Data                json.RawMessage `gorm:"column:observation;serializer:json"`
+	ObservedAt          time.Time       `json:"observedAt"`
+	CollectionID        *int64          `json:"collectionId"`
+	AttemptedAt         time.Time       `json:"attemptedAt"`
+	AttemptStatus       string          `json:"attemptStatus"`
 }
 
 // TableName implements gorm's tabler.
@@ -170,16 +175,18 @@ const (
 
 // CollectionTarget is one device of a collection.
 type CollectionTarget struct {
-	Capacity     []observation.Usage `json:"capacity" gorm:"serializer:json;type:jsonb"`
-	ID           int64               `json:"id"`
-	CollectionID int64               `json:"-"`
-	DeviceID     int64               `json:"deviceId"`
-	DeviceIP     string              `json:"deviceIp"`
-	DeviceName   string              `json:"deviceName"`
-	Status       TargetStatus        `json:"status"`
-	ErrorCode    string              `json:"errorCode"`
-	StartedAt    *time.Time          `json:"startedAt"`
-	FinishedAt   *time.Time          `json:"finishedAt"`
+	MemberGeneration   int64               `json:"memberGeneration"`
+	IdentityGeneration int64               `json:"identityGeneration"`
+	Capacity           []observation.Usage `json:"capacity" gorm:"serializer:json;type:jsonb"`
+	ID                 int64               `json:"id"`
+	CollectionID       int64               `json:"-"`
+	DeviceID           int64               `json:"deviceId"`
+	DeviceIP           string              `json:"deviceIp"`
+	DeviceName         string              `json:"deviceName"`
+	Status             TargetStatus        `json:"status"`
+	ErrorCode          string              `json:"errorCode"`
+	StartedAt          *time.Time          `json:"startedAt"`
+	FinishedAt         *time.Time          `json:"finishedAt"`
 }
 
 // TableName implements gorm's tabler.
@@ -239,6 +246,7 @@ const (
 // Change is an operator-approved increment copied from a standard device
 // to target leaves.
 type Change struct {
+	ReviewDigest    string       `json:"reviewDigest"`
 	ApprovedBy      *int64       `json:"approvedBy"`
 	WindowStart     *time.Time   `json:"windowStart"`
 	WindowEnd       *time.Time   `json:"windowEnd"`
@@ -284,6 +292,9 @@ const (
 
 // ChangeTarget is one device of a change with its immutable plan.
 type ChangeTarget struct {
+	AssuranceScope      TargetScope        `json:"assuranceScope" gorm:"serializer:json;type:jsonb"`
+	RuntimeResult       string             `json:"runtimeResult" gorm:"default:not_checked"`
+	BusinessResult      string             `json:"businessResult" gorm:"default:not_checked"`
 	ID                  int64              `json:"id"`
 	ChangeID            int64              `json:"-"`
 	DeviceID            int64              `json:"deviceId"`

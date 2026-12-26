@@ -1,6 +1,10 @@
 package deploy
 
-import "time"
+import (
+	"time"
+
+	"github.com/gatework/motor/internal/netops/access"
+)
 
 // Status is the state of a deployment.
 type Status string
@@ -71,25 +75,26 @@ func (d Deployment) Editable() bool { return d.Status == StatusDraft || d.Status
 
 // Target is one device of a deployment with its script.
 type Target struct {
-	Managed        *ManagedPlan `json:"managed,omitempty" gorm:"serializer:json;type:jsonb"`
-	ID             int64        `json:"id"`
-	DeploymentID   int64        `json:"deploymentId"`
-	DeviceID       int64        `json:"deviceId"`
-	DeviceIP       string       `json:"deviceIp"`
-	DeviceName     string       `json:"deviceName"`
-	DeviceVendor   string       `json:"deviceVendor"`
-	DeviceModel    string       `json:"deviceModel"`
-	Profile        string       `json:"profile"`
-	Script         string       `json:"script"`
-	ScriptSHA256   string       `json:"scriptSha256"`
-	CommandCount   int          `json:"commandCount"`
-	Status         TargetStatus `json:"status"`
-	Attempted      bool         `json:"attempted"`
-	CompletedSteps int          `json:"completedSteps"`
-	ErrorCode      string       `json:"errorCode"`
-	Output         string       `json:"output,omitempty"`
-	StartedAt      *time.Time   `json:"startedAt"`
-	FinishedAt     *time.Time   `json:"finishedAt"`
+	IdentitySnapshot access.Identity `json:"-" gorm:"serializer:json;type:jsonb"`
+	Managed          *ManagedPlan    `json:"managed,omitempty" gorm:"serializer:json;type:jsonb"`
+	ID               int64           `json:"id"`
+	DeploymentID     int64           `json:"deploymentId"`
+	DeviceID         int64           `json:"deviceId"`
+	DeviceIP         string          `json:"deviceIp"`
+	DeviceName       string          `json:"deviceName"`
+	DeviceVendor     string          `json:"deviceVendor"`
+	DeviceModel      string          `json:"deviceModel"`
+	Profile          string          `json:"profile"`
+	Script           string          `json:"script"`
+	ScriptSHA256     string          `json:"scriptSha256"`
+	CommandCount     int             `json:"commandCount"`
+	Status           TargetStatus    `json:"status"`
+	Attempted        bool            `json:"attempted"`
+	CompletedSteps   int             `json:"completedSteps"`
+	ErrorCode        string          `json:"errorCode"`
+	Output           string          `json:"output,omitempty"`
+	StartedAt        *time.Time      `json:"startedAt"`
+	FinishedAt       *time.Time      `json:"finishedAt"`
 }
 
 // TableName implements gorm's tabler.

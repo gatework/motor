@@ -29,8 +29,12 @@ worker:
 shutdown:
   timeout: 25s
 netdisco:
+  tenant: ""
+  time_zone: ""       # use an explicit IANA zone for timestamps without an offset
   url: ""            # MOTOR_NETDISCO_URL; credentials via MOTOR_NETDISCO_API_KEY or _USERNAME/_PASSWORD
 zabbix:
+  version: "7.4"      # 7.4 or 8.0
+  rules: []           # exact template names, optional "tag=ifNameLocal"
   url: ""            # MOTOR_ZABBIX_URL; token via MOTOR_ZABBIX_TOKEN
 device:
   host_key_policy: strict   # or accept_new
@@ -58,6 +62,9 @@ wireless:
   interval: 0s           # periodic collection off; e.g. 30m to enable
   stale_after: 36h       # AP credentials via MOTOR_WIRELESS_AP_USERNAME / _AP_PASSWORD
 fabric:
+  max_evidence_age: 5m
+  review_interval: 5s
+  review_timeout: 2m
   changes_enabled: false
   collect_parallel: 4
   device_timeout: 5m

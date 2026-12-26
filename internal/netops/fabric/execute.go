@@ -21,6 +21,7 @@ import (
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/assurance"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
 )
@@ -31,9 +32,11 @@ var errConfigurationUnreadable = errors.New("fabric: configuration not read comp
 
 // outcome is what happened to one change target.
 type outcome struct {
-	status   ChangeTargetStatus
-	code     string
-	verified bool
+	status            ChangeTargetStatus
+	code              string
+	verified          bool
+	runtime, business string
+	started, observed time.Time
 }
 
 // change executes one change: fabric lock, claim, then each target in
@@ -79,6 +82,9 @@ func (r *Runner) change(ctx context.Context, t *asynq.Task) error {
 		}
 		return errors.Join(err, r.closeChange(ctx, ch.ID, "plan_read_failed"))
 	}
+	if !r.preflight(ctx, ch) {
+		return r.closeChange(ctx, ch.ID, "precheck_failed")
+	}
 	attempted, runErr := r.runTargets(ctx, ch.ID)
 	closeErr := r.closeChange(ctx, ch.ID, "stopped")
 	if attempted {
@@ -118,7 +124,7 @@ func (r *Runner) runTargets(ctx context.Context, changeID int64) (bool, error) {
 			return attempted, fmt.Errorf("fabric: claim target %d: %w", tg.ID, err)
 		}
 		o, holder := r.apply(ctx, tg)
-		attempted = attempted || o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain
+		attempted = attempted || o.verified || o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain
 		if err := r.finishTarget(ctx, tg, o, holder); err != nil {
 			return attempted, err
 		}
@@ -139,20 +145,59 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) (outcome, string) {
 	if err != nil {
 		return outcome{status: ChangeTargetFailed, code: "device_not_ready"}, ""
 	}
-	if roleOf(resolved.Device) != sdk.RoleLeaf || !sameTarget(plan, resolved.Device, resolved.Profile) {
+	if resolved.Identity() != tg.AssuranceScope.Target || roleOf(resolved.Device) != sdk.RoleLeaf || !sameTarget(plan, resolved.Device, resolved.Profile) {
 		return outcome{status: ChangeTargetFailed, code: "device_changed"}, ""
 	}
 	holder := changeTargetHolder(tg.ID)
-	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+5*time.Minute); err != nil {
+	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, 2*r.svc.cfg.DeviceTimeout+r.svc.assurance.Timeout()+5*time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
 			return outcome{status: ChangeTargetFailed, code: "device_quarantined"}, ""
 		}
 		return outcome{status: ChangeTargetFailed, code: "device_busy"}, ""
 	}
-	dctx, cancel := context.WithTimeout(ctx, r.svc.cfg.DeviceTimeout)
-	o := r.write(dctx, tg, resolved, plan)
+	dctx, cancel := context.WithTimeout(ctx, 2*r.svc.cfg.DeviceTimeout)
+	o := outcome{status: ChangeTargetFailed, code: "source_changed"}
+	err = r.withSource(dctx, tg, plan, func() error {
+		o = r.write(dctx, tg, resolved, plan)
+		return nil
+	})
 	cancel()
+	if o.verified {
+		o = r.postcheck(ctx, tg, resolved, o)
+		if err != nil {
+			o.status, o.code = ChangeTargetFailed, "source_lease_lost"
+		}
+	}
 	return o, holder
+}
+
+func (r *Runner) postcheck(ctx context.Context, tg ChangeTarget, t access.Target, o outcome) outcome {
+	if o.runtime == assurance.Pass && len(tg.AssuranceScope.Business.Bindings) > 0 {
+		// Commit the known device result before waiting for slower providers.
+		saved := r.svc.db.WithContext(ctx).Model(&ChangeTarget{}).Where("id = ? AND status = ? AND attempted AND NOT verified", tg.ID, ChangeTargetRunning).
+			Updates(map[string]any{"verified": true, "runtime_result": o.runtime, "business_result": assurance.Unknown})
+		if saved.Error != nil || saved.RowsAffected != 1 {
+			o.status, o.code, o.business = ChangeTargetFailed, "checkpoint_failed", assurance.Unknown
+			return o
+		}
+	}
+	report := assurance.Report{Result: "not_checked"}
+	if o.runtime == assurance.Pass {
+		report = r.svc.assurance.Review(ctx, t.Device, tg.AssuranceScope.Business, tg.VLAN, o.started, o.observed)
+	}
+	o.business = report.Result
+	if o.runtime != assurance.Pass || (o.business != assurance.Pass && o.business != assurance.Skipped) {
+		o.status, o.code = ChangeTargetFailed, "manual_review_required"
+	}
+	scope := tg.AssuranceScope
+	if err := r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return r.svc.lockScope(tx, scope) }); err != nil {
+		o.status, o.code, o.business = ChangeTargetFailed, "scope_changed", assurance.Unknown
+		report = failureReport("scope_changed")
+	}
+	if !r.recordCheck(ctx, tg, "business", report) {
+		o.status, o.code = ChangeTargetFailed, "check_not_recorded"
+	}
+	return o
 }
 
 // write opens the session and runs the steps of one target. A session
@@ -161,7 +206,7 @@ func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, pl
 	o := outcome{status: ChangeTargetFailed, code: "connection_failed"}
 	intent := false
 	err := r.dial(ctx, t, func(ctx context.Context, c Conversation) error {
-		o, intent = r.steps(ctx, c, tg, plan)
+		o, intent = r.steps(ctx, c, tg, t, plan)
 		return nil
 	})
 	if err != nil && intent {
@@ -173,39 +218,34 @@ func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, pl
 // steps checks the live configuration against the plan, records the write
 // intent, writes and verifies by readback. It reports whether the intent
 // was recorded.
-func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, plan *review.Plan) (outcome, bool) {
-	before, err := readConfiguration(ctx, c)
-	if err != nil {
-		return outcome{status: ChangeTargetFailed, code: "configuration_unreadable"}, false
+func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, t access.Target, plan *review.Plan) (outcome, bool) {
+	before, report := r.before(ctx, c, tg, t, plan)
+	if !r.recordCheck(ctx, tg, "before", report) || report.Result != assurance.Pass {
+		return outcome{status: ChangeTargetFailed, code: "precheck_failed"}, false
 	}
-	if err := review.Precheck(ctx, plan, before); err != nil {
-		if errors.Is(err, change.ErrDrifted) {
-			return outcome{status: ChangeTargetFailed, code: "configuration_drift"}, false
-		}
-		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, false
-	}
-	db := r.svc.db.WithContext(ctx)
-	held := db.Model(&access.Lease{}).Select("device_id").Where("holder = ? AND state = ? AND expires_at > ?", changeTargetHolder(tg.ID), access.LeaseHeld, r.svc.now())
-	if !r.svc.cfg.ChangesEnabled {
-		return outcome{status: ChangeTargetFailed, code: "changes_disabled"}, false
-	}
-	active := db.Model(&Change{}).Select("id").Where("status = ? AND NOT cancel_requested AND approved_by IS NOT NULL AND window_start <= ? AND window_end > ?", ChangeRunning, r.svc.now(), r.svc.now())
-	intent := db.Model(&ChangeTarget{}).Where("id = ? AND status = ? AND NOT attempted AND device_id IN (?) AND change_id IN (?)", tg.ID, ChangeTargetRunning, held, active).Update("attempted", true)
-	if intent.Error != nil || intent.RowsAffected != 1 {
+	if err := r.intent(ctx, tg, report); err != nil {
 		return outcome{status: ChangeTargetFailed, code: "intent_not_recorded"}, false
 	}
+	started := r.svc.now()
 	o := r.send(ctx, c, tg, plan)
+	o.started = started
 	if o.status != ChangeTargetSucceeded {
 		return o, true
 	}
-	after, err := readConfiguration(ctx, c)
-	if err != nil {
+	after := &fabricdevice.Switch{Identity: before.Identity}
+	if !readDimension(ctx, c, after, fabricdevice.DimConfig).status.Complete() {
 		return outcome{status: ChangeTargetUncertain, code: "readback_failed"}, true
 	}
-	if review.Verify(ctx, plan, before, after) != nil {
+	if review.Verify(ctx, plan, before.Config, after.Config) != nil {
 		return outcome{status: ChangeTargetUncertain, code: "verification_failed"}, true
 	}
-	return outcome{status: ChangeTargetSucceeded, verified: true}, true
+	o.verified, o.observed = true, r.svc.now()
+	runtime, reason := health(ctx, c, tg, before, after)
+	o.runtime = runtime
+	if !r.recordCheck(ctx, tg, "runtime", assurance.Report{Result: o.runtime, Evidence: []assurance.Evidence{{Source: "fabric", Result: o.runtime, Reason: reason, ObservedAt: new(r.svc.now())}}}) {
+		o.runtime = assurance.Unknown
+	}
+	return o, true
 }
 
 // send writes the plan's commands and stores the receipts.
@@ -284,7 +324,7 @@ func (r *Runner) finishTarget(ctx context.Context, tg ChangeTarget, o outcome, h
 	// fallback operations are conditional on ownership of this occurrence.
 	fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
-	if o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain {
+	if o.verified || o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain {
 		o = outcome{status: ChangeTargetUncertain, code: "outcome_not_recorded"}
 		result = access.OutcomeUncertain
 	}
@@ -294,8 +334,14 @@ func (r *Runner) finishTarget(ctx context.Context, tg ChangeTarget, o outcome, h
 }
 
 func recordTarget(db *gorm.DB, id int64, o outcome, now time.Time) error {
+	if o.runtime == "" {
+		o.runtime = "not_checked"
+	}
+	if o.business == "" {
+		o.business = "not_checked"
+	}
 	res := db.Model(&ChangeTarget{}).Where("id = ? AND status = ?", id, ChangeTargetRunning).
-		Updates(map[string]any{"status": o.status, "error_code": o.code, "verified": o.verified, "finished_at": now})
+		Updates(map[string]any{"status": o.status, "error_code": o.code, "verified": o.verified, "runtime_result": o.runtime, "business_result": o.business, "finished_at": now})
 	return database.Affected(res, ErrChangeConflict)
 }
 
@@ -306,7 +352,7 @@ func (r *Runner) closeChange(ctx context.Context, id int64, code string) error {
 	now := r.svc.now()
 	return r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		status := ChangeTargetCancelled
-		if code == "plan_invalid" {
+		if code == "plan_invalid" || code == "precheck_failed" {
 			status = ChangeTargetFailed
 		}
 		if err := tx.Model(&ChangeTarget{}).Where("change_id = ? AND status = ?", id, ChangeTargetPending).
@@ -322,23 +368,19 @@ func (r *Runner) closeChange(ctx context.Context, id int64, code string) error {
 // closes their changes and re-enqueues queued changes whose task was lost.
 func (r *Runner) recoverChanges(ctx context.Context) error {
 	now := r.svc.now()
-	deadline := now.Add(-(r.svc.cfg.DeviceTimeout + 6*time.Minute))
+	deadline := now.Add(-(2*r.svc.cfg.DeviceTimeout + r.svc.assurance.Timeout() + 6*time.Minute))
 	var stale []ChangeTarget
 	if err := r.svc.db.WithContext(ctx).Where("status = ? AND started_at < ?", ChangeTargetRunning, deadline).
 		Find(&stale).Error; err != nil {
 		return fmt.Errorf("fabric: stale change targets: %w", err)
 	}
 	for _, tg := range stale {
-		o := outcome{status: ChangeTargetFailed, code: "worker_lost"}
-		if tg.Attempted {
-			o.status = ChangeTargetUncertain
-			holder := changeTargetHolder(tg.ID)
-			if err := r.leases.Release(ctx, tg.DeviceID, holder, access.OutcomeUncertain, o.code); err != nil && !errors.Is(err, access.ErrLeaseLost) {
-				return fmt.Errorf("fabric: quarantine lost target %d: %w", tg.ID, err)
-			}
+		o, err := r.lostTarget(ctx, tg)
+		if err != nil {
+			return err
 		}
-		db := r.svc.db.WithContext(ctx).Where("attempted = ? AND started_at < ?", tg.Attempted, deadline)
-		err := recordTarget(db, tg.ID, o, now)
+		db := r.svc.db.WithContext(ctx).Where("attempted = ? AND verified = ? AND started_at < ?", tg.Attempted, tg.Verified, deadline)
+		err = recordTarget(db, tg.ID, o, now)
 		if errors.Is(err, ErrChangeConflict) {
 			continue // the worker or another recovery transaction advanced the target
 		}
@@ -383,14 +425,21 @@ func decodePlan(tg ChangeTarget) (*review.Plan, error) {
 	return p, nil
 }
 
-// readConfiguration obtains current typed NX-OS configuration evidence.
-func readConfiguration(ctx context.Context, s Conversation) (*fabricdevice.Config, error) {
-	var sw fabricdevice.Switch
-	o := readDimension(ctx, s, &sw, fabricdevice.DimConfig)
-	if !o.status.Complete() || sw.Config == nil {
-		return nil, errConfigurationUnreadable
-	}
-	return sw.Config, nil
-}
-
 func changeTargetHolder(id int64) string { return "fabric.change-target:" + strconv.FormatInt(id, 10) }
+
+// The polling checkpoint means the session closed after verified readback.
+// No retry may re-enter the send path, even if the worker died before polling.
+func (r *Runner) lostTarget(ctx context.Context, tg ChangeTarget) (outcome, error) {
+	o := outcome{status: ChangeTargetFailed, code: "worker_lost"}
+	result := access.OutcomeKnown
+	if tg.Verified {
+		o.verified, o.runtime, o.business, o.code = true, tg.RuntimeResult, assurance.Unknown, "manual_review_required"
+	} else if tg.Attempted {
+		o.status, result = ChangeTargetUncertain, access.OutcomeUncertain
+	}
+	err := r.leases.Release(ctx, tg.DeviceID, changeTargetHolder(tg.ID), result, o.code)
+	if err != nil && !errors.Is(err, access.ErrLeaseLost) {
+		return o, fmt.Errorf("fabric: release lost target %d: %w", tg.ID, err)
+	}
+	return o, nil
+}

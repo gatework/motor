@@ -246,7 +246,7 @@ func (s *Syncer) upsert(tx *gorm.DB, batch []Facts, groups []Group, at time.Time
 		ips = append(ips, f.IP)
 	}
 	var existing []Device
-	if err := tx.Select("id, ip, name, group_id, group_source, role, type, classification_source").
+	if err := tx.Select("id, ip, name, serial, identity_generation, identity_conflict, version, group_id, group_source, role, type, classification_source").
 		Where("ip IN ?", ips).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&existing).Error; err != nil {
 		return 0, fmt.Errorf("device: load batch: %w", err)
 	}
@@ -254,41 +254,85 @@ func (s *Syncer) upsert(tx *gorm.DB, batch []Facts, groups []Group, at time.Time
 	for _, d := range existing {
 		byIP[d.IP] = d
 	}
-	rows := make([]Device, 0, len(batch))
+	rows := make([]Device, 0, len(existing))
+	fresh := make([]Device, 0, len(batch)-len(existing))
 	for _, f := range batch {
 		cur, ok := byIP[f.IP]
-		d := Device{
-			IP: f.IP, Name: f.Name, Hostname: f.Hostname, Serial: f.Serial, Vendor: f.Vendor,
-			Model: f.Model, OS: f.OS, OSVersion: f.OSVersion, Location: f.Location, Contact: f.Contact,
-			Description: f.Description, MAC: f.MAC, SourceTags: pq.StringArray(nonNil(f.Tags)),
-			FirstSeenAt: f.FirstSeenAt, LastDiscoveredAt: f.LastDiscoveredAt, LastSyncedAt: &at,
-			GroupSource: SourceAuto, ClassificationSource: SourceAuto, Status: StatusPending,
-			Tags: pq.StringArray{}, Version: 1,
+		if ok && (cur.IdentityConflict || cur.Serial != "" && f.Serial != "" && cur.Serial != f.Serial) {
+			if err := markIdentityConflict(tx, cur, f.Serial); err != nil {
+				return 0, err
+			}
+			continue
 		}
+		d := s.discovered(f, cur, groups, at)
 		if ok {
-			d.GroupID, d.GroupSource = cur.GroupID, cur.GroupSource
-			d.Role, d.Type, d.ClassificationSource = cur.Role, cur.Type, cur.ClassificationSource
+			rows = append(rows, d)
+		} else {
+			fresh = append(fresh, d)
 		}
-		if d.GroupSource == SourceAuto {
-			d.GroupID = matchGroup(groups, identity(f), d.GroupID)
-		}
-		if d.ClassificationSource == SourceAuto {
-			c := s.classifier.Classify(identity(f))
-			d.Role, d.Type = c.Role, c.Type
-		}
-		rows = append(rows, d)
 	}
+	if len(fresh) > 0 {
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&fresh)
+		if res.Error != nil {
+			return 0, fmt.Errorf("device: insert batch: %w", res.Error)
+		}
+		if res.RowsAffected != int64(len(fresh)) {
+			return 0, ErrConflict
+		}
+	}
+	if len(rows) > 0 {
+		if err := updateBatch(tx, rows); err != nil {
+			return 0, err
+		}
+	}
+	return len(fresh), nil
+}
+
+func (s *Syncer) discovered(f Facts, cur Device, groups []Group, at time.Time) Device {
+	if f.Serial == "" {
+		f.Serial = cur.Serial
+	}
+	d := Device{
+		IP: f.IP, Name: f.Name, Hostname: f.Hostname, Serial: f.Serial, Vendor: f.Vendor,
+		Model: f.Model, OS: f.OS, OSVersion: f.OSVersion, Location: f.Location, Contact: f.Contact,
+		Description: f.Description, MAC: f.MAC, SourceTags: pq.StringArray(nonNil(f.Tags)),
+		FirstSeenAt: f.FirstSeenAt, LastDiscoveredAt: f.LastDiscoveredAt, LastSyncedAt: &at,
+		GroupSource: SourceAuto, ClassificationSource: SourceAuto, Status: StatusPending,
+		Tags: pq.StringArray{}, Version: 1,
+	}
+	if cur.ID != 0 {
+		d.Version = cur.Version
+		d.GroupID, d.GroupSource = cur.GroupID, cur.GroupSource
+		d.Role, d.Type, d.ClassificationSource = cur.Role, cur.Type, cur.ClassificationSource
+	}
+	if d.GroupSource == SourceAuto {
+		d.GroupID = matchGroup(groups, identity(f), d.GroupID)
+	}
+	if d.ClassificationSource == SourceAuto {
+		c := s.classifier.Classify(identity(f))
+		d.Role, d.Type = c.Role, c.Type
+	}
+	return d
+}
+
+func updateBatch(tx *gorm.DB, rows []Device) error {
 	update := clause.AssignmentColumns([]string{
 		"name", "hostname", "serial", "vendor", "model", "os", "os_version", "location", "contact",
 		"description", "mac", "source_tags", "first_seen_at", "last_discovered_at", "last_synced_at",
 		"group_id", "role", "type", "updated_at",
 	})
 	update = append(update, clause.Assignment{Column: clause.Column{Name: "version"}, Value: gorm.Expr("devices.version + 1")})
-	err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "ip"}}, DoUpdates: update}).Create(&rows).Error
-	if err != nil {
-		return 0, fmt.Errorf("device: upsert batch: %w", err)
+	res := tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "ip"}}, DoUpdates: update,
+		Where: clause.Where{Exprs: []clause.Expression{gorm.Expr("devices.version = excluded.version")}},
+	}).Create(&rows)
+	if res.Error != nil {
+		return fmt.Errorf("device: update batch: %w", res.Error)
 	}
-	return len(batch) - len(existing), nil
+	if res.RowsAffected != int64(len(rows)) {
+		return ErrConflict
+	}
+	return nil
 }
 
 func finishSync(db *gorm.DB, id int64, status SyncStatus, message string, counts *syncCounts) error {

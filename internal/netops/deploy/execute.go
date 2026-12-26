@@ -200,7 +200,7 @@ func (r *Runner) push(ctx context.Context, tg Target) error {
 	if err != nil {
 		return r.finish(ctx, tg, TargetFailed, "device_not_ready", "")
 	}
-	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile {
+	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile || resolved.Device.IdentityConflict || tg.IdentitySnapshot != resolved.Identity() {
 		return r.finish(ctx, tg, TargetFailed, "device_changed", "")
 	}
 	script, err := access.ParseScript(tg.Script)
@@ -235,17 +235,28 @@ func (r *Runner) write(ctx context.Context, tg Target, resolved access.Target, s
 		}
 		return TargetSucceeded, "already_satisfied", ""
 	}
-	db := r.svc.db.WithContext(ctx)
-	held := db.Model(&access.Lease{}).Select("device_id").
-		Where("device_id = ? AND holder = ? AND state = ? AND expires_at > ?", tg.DeviceID, holder, access.LeaseHeld, r.svc.now())
-	intent := db.Model(&Target{}).
-		Where("id = ? AND status = ? AND NOT attempted AND device_id IN (?)", tg.ID, TargetRunning, held).
-		Where("deployment_id IN (?)", db.Model(&Deployment{}).Select("id").Where("risk = 'standard' OR (approved_by IS NOT NULL AND ((risk = 'normal' AND window_start IS NULL) OR (window_start <= ? AND window_end > ?)))", r.svc.now(), r.svc.now())).
-		Update("attempted", true)
-	if intent.Error != nil || intent.RowsAffected != 1 {
+	err = r.svc.db.WithContext(ctx).Transaction(func(db *gorm.DB) error {
+		if err := tg.IdentitySnapshot.Lock(db, true); err != nil {
+			return err
+		}
+		held := db.Model(&access.Lease{}).Select("device_id").
+			Where("device_id = ? AND holder = ? AND state = ? AND expires_at > ?", tg.DeviceID, holder, access.LeaseHeld, r.svc.now())
+		intent := db.Model(&Target{}).
+			Where("id = ? AND status = ? AND NOT attempted AND device_id IN (?)", tg.ID, TargetRunning, held).
+			Where("deployment_id IN (?)", db.Model(&Deployment{}).Select("id").Where("NOT cancel_requested AND status IN ('queued','running') AND (risk = 'standard' OR (approved_by IS NOT NULL AND ((risk = 'normal' AND window_start IS NULL) OR (window_start <= ? AND window_end > ?))))", r.svc.now(), r.svc.now())).
+			Update("attempted", true)
+		if intent.Error != nil {
+			return intent.Error
+		}
+		if intent.RowsAffected != 1 {
+			return access.ErrConnectionStale
+		}
+		return nil
+	})
+	if err != nil {
 		closeErr := sess.Close()
 		r.log.ErrorContext(ctx, "deploy write intent not recorded", slog.Int64("target_id", tg.ID),
-			slog.Any("error", intent.Error), slog.Any("close_error", closeErr))
+			slog.Any("error", err), slog.Any("close_error", closeErr))
 		return TargetFailed, "intent_not_recorded", ""
 	}
 	res, runErr := op.Write(ctx, script)

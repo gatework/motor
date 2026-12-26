@@ -6,6 +6,7 @@ declared:
   - ./internal/config
   - ./internal/netops
   - ./internal/netops/access
+  - ./internal/netops/assurance
   - ./internal/netops/circuit
   - ./internal/netops/deploy
   - ./internal/netops/device
@@ -45,20 +46,20 @@ rules:
     deny: [./internal/...]
 
   - name: business domains never depend on wiring or commands
-    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firemon]
+    packages: [./internal/iam, ./internal/system, ./internal/job, ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/assurance, ./internal/netops/firemon]
     deny: [./internal/app, ./internal/cli]
 
   - name: platform domains do not reach into each other or into network domains
     packages: [./internal/iam, ./internal/system, ./internal/job]
-    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firemon]
+    deny: [./internal/iam/..., ./internal/system/..., ./internal/job/..., ./internal/netops/device, ./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/assurance, ./internal/netops/firemon]
 
   - name: the inventory is the network kernel and depends on no other network domain
     packages: [./internal/netops/device]
-    deny: [./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/firemon]
+    deny: [./internal/netops/circuit, ./internal/netops/access, ./internal/netops/diagnostic, ./internal/netops/deploy, ./internal/netops/wireless, ./internal/netops/fabric, ./internal/netops/assurance, ./internal/netops/firemon]
 
   - name: device access serves deployments, never the reverse
     packages: [./internal/netops/access]
-    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/firemon]
+    deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/assurance, ./internal/netops/firemon]
 
   - name: diagnostics touch no device and no other network domain
     packages: [./internal/netops/diagnostic]
@@ -79,3 +80,7 @@ rules:
   - name: firemon uses the inventory and device access, never other network domains
     packages: [./internal/netops/firemon]
     deny: [./internal/netops/deploy, ./internal/netops/circuit, ./internal/netops/diagnostic, ./internal/netops/fabric, ./internal/netops/wireless, ./internal/app, ./internal/cli]
+
+  - name: assurance reads inventory and circuit records without importing executors
+    packages: [./internal/netops/assurance]
+    deny: [./internal/netops/access, ./internal/netops/deploy, ./internal/netops/fabric, ./internal/netops/diagnostic, ./internal/netops/firemon, ./internal/netops/wireless]

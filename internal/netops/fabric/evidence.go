@@ -65,56 +65,38 @@ func dimensionName(dim evidence.Dimension) string {
 	}
 }
 
-// storeSnapshot records each attempt and preserves older usable evidence
-// for failed dimensions.
-func (s *Service) storeSnapshot(ctx context.Context, collectionID, deviceID int64, snap observationsByDimension) error {
-	now := s.now()
-	for dim, o := range snap {
-		facts, err := json.Marshal(o.facts)
-		if err != nil {
-			return fmt.Errorf("fabric: encode %s facts: %w", dim, err)
-		}
-		body, err := json.Marshal(storedObservation{Format: observationFormat, Facts: facts, Issues: o.issues})
-		if err != nil {
-			return fmt.Errorf("fabric: encode observation %s: %w", dim, err)
-		}
-		observedAt := o.at
-		if observedAt.IsZero() {
-			observedAt = now
-		}
-		err = s.db.WithContext(ctx).Exec(`
-INSERT INTO fabric_observations AS o (device_id, dimension, status, observation, observed_at, collection_id, attempted_at, attempt_status)
-VALUES (?, ?, ?, ?::jsonb, ?, ?, ?, ?)
-ON CONFLICT (device_id, dimension) DO UPDATE SET
-    attempted_at = EXCLUDED.attempted_at, attempt_status = EXCLUDED.attempt_status,
-    status        = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.status ELSE o.status END,
-    observation   = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.observation ELSE o.observation END,
-    observed_at   = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.observed_at ELSE o.observed_at END,
-    collection_id = CASE WHEN EXCLUDED.status <> 'failed' OR o.status = 'failed' THEN EXCLUDED.collection_id ELSE o.collection_id END`,
-			deviceID, string(dim), o.status.String(), string(body), observedAt, collectionID, now, o.status.String()).Error
-		if err != nil {
-			return fmt.Errorf("fabric: store observation %d/%s: %w", deviceID, dim, err)
-		}
-	}
-	return nil
-}
-
-// observations loads the stored evidence of devices, keyed by device and
-// dimension.
-func (s *Service) observations(ctx context.Context, deviceIDs []int64, dims ...string) (map[int64]map[string]Observation, error) {
+// observations accepts only batches still bound to this roster. Join live
+// inventory and compare the caller's snapshot as well to close a read race.
+func (s *Service) observations(ctx context.Context, m model, dims ...string) (map[int64]map[string]Observation, error) {
 	out := map[int64]map[string]Observation{}
-	if len(deviceIDs) == 0 {
+	if len(m.devices) == 0 {
 		return out, nil
 	}
-	q := s.db.WithContext(ctx).Where("device_id IN ?", deviceIDs)
+	identities := make(map[int64]int64, len(m.devices))
+	for _, d := range m.devices {
+		if !d.IdentityConflict {
+			identities[d.ID] = d.IdentityGeneration
+		}
+	}
+	q := s.db.WithContext(ctx).Table("fabric_observations AS o").Select("o.*").
+		Joins("JOIN fabric_members m ON m.device_id = o.device_id AND m.fabric_id = o.fabric_id AND m.generation = o.member_generation").
+		Joins("JOIN devices d ON d.id = o.device_id AND d.identity_generation = o.identity_generation AND NOT d.identity_conflict").
+		Joins("JOIN fabric_collections c ON c.id = o.collection_id AND c.fabric_id = o.fabric_id").
+		Joins("JOIN fabric_collections a ON a.id = o.attempt_collection_id AND a.fabric_id = o.fabric_id").
+		Joins("JOIN fabric_collection_targets t ON t.collection_id = c.id AND t.device_id = o.device_id AND t.member_generation = o.member_generation AND t.identity_generation = o.identity_generation").
+		Joins("JOIN fabric_collection_targets attempt ON attempt.collection_id = a.id AND attempt.device_id = o.device_id AND attempt.member_generation = o.member_generation AND attempt.identity_generation = o.identity_generation").
+		Where("o.fabric_id = ? AND t.device_name = d.name AND (t.device_ip = host(d.ip) OR t.device_ip = d.ip::text)", m.fabric.ID)
 	if len(dims) > 0 {
-		q = q.Where("dimension IN ?", dims)
+		q = q.Where("o.dimension IN ?", dims)
 	}
 	var rows []Observation
 	if err := q.Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("fabric: load observations: %w", err)
 	}
 	for _, o := range rows {
+		if m.generations[o.DeviceID] != o.MemberGeneration || identities[o.DeviceID] != o.IdentityGeneration {
+			continue
+		}
 		if out[o.DeviceID] == nil {
 			out[o.DeviceID] = map[string]Observation{}
 		}
@@ -143,7 +125,8 @@ func effectiveStatus(o Observation, f Fabric, now time.Time) evidence.Status {
 	if o.Dimension == string(fabricdevice.DimConfig) {
 		interval = time.Duration(f.ConfigMinutes) * time.Minute
 	}
-	if o.AttemptStatus == string(evidence.StatusFailed) || now.Sub(o.ObservedAt) > 2*interval {
+	if o.AttemptStatus != string(evidence.StatusComplete) || o.ObservedAt.After(now) || o.AttemptedAt.After(now) ||
+		!o.AttemptedAt.IsZero() && o.AttemptedAt.Before(o.ObservedAt) || now.Sub(o.ObservedAt) > 2*interval {
 		return evidence.StatusPartial
 	}
 	return status
@@ -151,6 +134,14 @@ func effectiveStatus(o Observation, f Fabric, now time.Time) evidence.Status {
 
 // typedDevice reconstructs a switch from its independently timestamped dimensions.
 func typedDevice(d device.Device, obs map[string]Observation, f Fabric, now time.Time) *fabricdevice.Switch {
+	sw, usable := switchWithCoverage(d, obs, f, now)
+	if !usable {
+		return nil
+	}
+	return sw
+}
+
+func switchWithCoverage(d device.Device, obs map[string]Observation, f Fabric, now time.Time) (*fabricdevice.Switch, bool) {
 	sw := &fabricdevice.Switch{Identity: switchIdentity(d, f.Code)}
 	included := false
 	for _, dim := range fabricdevice.Dimensions() {
@@ -164,7 +155,8 @@ func typedDevice(d device.Device, obs map[string]Observation, f Fabric, now time
 			continue
 		}
 		var so storedObservation
-		if err := json.Unmarshal(o.Data, &so); err != nil || json.Unmarshal(so.Facts, dimensionFacts(sw, dim)) != nil {
+		if err := json.Unmarshal(o.Data, &so); err != nil || json.Unmarshal(so.Facts, dimensionFacts(sw, dim)) != nil ||
+			dim == fabricdevice.DimConfig && sw.Config == nil {
 			sw.Coverage = sw.Coverage.With(dim, evidence.StatusFailed)
 			continue
 		}
@@ -176,10 +168,7 @@ func typedDevice(d device.Device, obs map[string]Observation, f Fabric, now time
 		}
 		included = true
 	}
-	if !included {
-		return nil
-	}
-	return sw
+	return sw, included
 }
 
 func switchIdentity(d device.Device, region string) fabricdevice.Identity {

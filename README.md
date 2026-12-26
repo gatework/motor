@@ -3,6 +3,16 @@
 Backend of motor, a network-operations platform. Go, gin, GORM on
 PostgreSQL, Casbin, asynq on Redis.
 
+## Joint diagnostics and change review
+
+Read the [cross-repository review](docs/assurance-review.md) and [upgrade and operations guide](docs/assurance.md) for migrations 37–41,
+SDK integration, binding permissions and recovery. Motor v0.5.0 pins
+go-netdisco v0.4.0, go-zabbix v0.9.0 and fabric v0.25.0. Run
+`GOWORK=off make check` and `GOWORK=off make build` from this repository.
+During cross-repository
+development, keep the three SDKs beside Motor. With Go 1.27.5, run
+`make check-workspace` and `make build-workspace`.
+
 ## Upgrade to v0.3.0
 
 Pair this API with motor-ui v0.3.0. Back up PostgreSQL and the configured snapshot archive, stop the API and workers, then run `motor migrate up` and `motor seed` with the existing settings. The upgrade from v0.2.0 applies migrations 29–36. Restart the API and workers and check `/readyz` before serving the new frontend.

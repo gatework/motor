@@ -12,6 +12,7 @@ import (
 	"github.com/hibiken/asynq"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/observation"
@@ -85,7 +86,7 @@ func (s *Service) queueCollection(ctx context.Context, fabricID int64, mode Mode
 	if _, err := s.load(ctx, fabricID); err != nil {
 		return Collection{}, err
 	}
-	members, err := s.members(ctx, fabricID)
+	members, gens, err := s.membersWithGenerations(ctx, fabricID)
 	if err != nil {
 		return Collection{}, err
 	}
@@ -105,7 +106,8 @@ func (s *Service) queueCollection(ctx context.Context, fabricID int64, mode Mode
 		}
 		rows := make([]CollectionTarget, 0, len(members))
 		for _, d := range members {
-			rows = append(rows, CollectionTarget{CollectionID: c.ID, DeviceID: d.ID, DeviceIP: d.IP, DeviceName: d.Name, Status: TargetPending})
+			rows = append(rows, CollectionTarget{CollectionID: c.ID, DeviceID: d.ID, DeviceIP: d.IP, DeviceName: d.Name, Status: TargetPending,
+				MemberGeneration: gens[d.ID], IdentityGeneration: d.IdentityGeneration})
 		}
 		if err := tx.Create(&rows).Error; err != nil {
 			return fmt.Errorf("fabric: create collection targets: %w", err)
@@ -178,9 +180,6 @@ func (r *Runner) collect(ctx context.Context, t *asynq.Task) error {
 	}
 	_ = g.Wait() // collectTarget records failures as outcomes and never returns one
 	r.settleCollection(ctx, c.ID, "")
-	if err := r.svc.assessFabric(context.WithoutCancel(ctx), c.FabricID, &c.ID); err != nil {
-		r.log.ErrorContext(ctx, "fabric assessment failed", slog.Int64("fabric_id", c.FabricID), slog.Any("error", err))
-	}
 	return nil
 }
 
@@ -192,68 +191,114 @@ func (r *Runner) collectTarget(ctx context.Context, c Collection, tg CollectionT
 	if res.Error != nil || res.RowsAffected == 0 {
 		return
 	}
-	status, code := r.readDevice(ctx, c, tg, holder)
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	if err := r.svc.db.WithContext(fctx).Model(&CollectionTarget{}).Where("id = ?", tg.ID).
-		Updates(map[string]any{"status": status, "error_code": code, "finished_at": r.svc.now()}).Error; err != nil {
-		r.log.ErrorContext(ctx, "fabric collection target not recorded", slog.Int64("target_id", tg.ID), slog.Any("error", err))
+	if code := r.readDevice(ctx, c, tg, holder); code != "" {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		err := r.svc.db.WithContext(fctx).Transaction(func(tx *gorm.DB) error {
+			return r.svc.finishSnapshot(tx, c, tg, nil, nil, code)
+		})
+		if err != nil {
+			r.log.ErrorContext(ctx, "fabric collection failure not recorded", slog.Int64("target_id", tg.ID), slog.Any("error", err))
+		}
 	}
 }
 
-// readDevice takes the device's read lease, collects and stores the
-// evidence. Every failure is an outcome.
-func (r *Runner) readDevice(ctx context.Context, c Collection, tg CollectionTarget, holder string) (TargetStatus, string) {
-	resolved, err := r.svc.resolver.Resolve(ctx, tg.DeviceID, access.ModeRead)
-	if err != nil {
-		return TargetFailed, "device_not_ready"
-	}
-	if resolved.Profile != platformNXOS {
-		return TargetFailed, "unsupported_platform"
-	}
+// readDevice publishes the batch with its lease release. Return a code only
+// when the caller needs to record a failed attempt separately.
+func (r *Runner) readDevice(ctx context.Context, c Collection, tg CollectionTarget, holder string) string {
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+time.Minute); err != nil {
 		if errors.Is(err, access.ErrQuarantined) {
-			return TargetFailed, "device_quarantined"
+			return "device_quarantined"
 		}
-		return TargetFailed, "device_busy"
+		return "device_busy"
 	}
 	dctx, cancel := context.WithTimeout(ctx, r.svc.cfg.DeviceTimeout)
-	dims := dimensions(c.Mode)
-	sw, snap := r.collectSwitch(dctx, resolved, dims)
-	cancel()
-	if relErr := r.leases.Release(ctx, tg.DeviceID, holder, access.OutcomeKnown, ""); relErr != nil {
-		r.log.WarnContext(ctx, "fabric read lease release failed", slog.Int64("device_id", tg.DeviceID), slog.Any("error", relErr))
-	}
-	if err := r.svc.storeSnapshot(context.WithoutCancel(ctx), c.ID, tg.DeviceID, snap); err != nil {
-		r.log.ErrorContext(ctx, "fabric evidence not stored", slog.Int64("device_id", tg.DeviceID), slog.Any("error", err))
-		return TargetFailed, "evidence_not_stored"
-	}
-	if usages := capacityUsages(sw); len(usages) > 0 {
-		if err := r.svc.db.WithContext(context.WithoutCancel(ctx)).Model(&CollectionTarget{}).Where("id = ?", tg.ID).Select("capacity").Updates(CollectionTarget{Capacity: usages}).Error; err != nil {
-			return TargetFailed, "evidence_not_stored"
+	resolved, code := r.resolveCollectionTarget(dctx, c, tg)
+	var sw *fabricdevice.Switch
+	var snap observationsByDimension
+	if code == "" {
+		sw, snap = r.collectSwitch(dctx, resolved, dimensions(c.Mode))
+		if sw.Configured() && !sw.Config.MatchesIdentity(sw.Name, sw.Mgmt) {
+			code = "identity_mismatch"
 		}
 	}
-	return snapshotOutcome(snap, dims)
+	cancel()
+	err := r.leases.ReleaseWithResult(ctx, tg.DeviceID, holder, access.OutcomeKnown, "", func(tx *gorm.DB) error {
+		return r.svc.finishSnapshot(tx, c, tg, sw, snap, code)
+	})
+	if err != nil {
+		r.log.ErrorContext(ctx, "fabric evidence not stored", slog.Int64("device_id", tg.DeviceID), slog.Any("error", err))
+		return "evidence_not_stored"
+	}
+	return ""
+}
+
+func (r *Runner) resolveCollectionTarget(ctx context.Context, c Collection, tg CollectionTarget) (access.Target, string) {
+	resolved, err := r.svc.resolver.Resolve(ctx, tg.DeviceID, access.ModeRead)
+	if err != nil {
+		return access.Target{}, "device_not_ready"
+	}
+	if resolved.Profile != platformNXOS {
+		return access.Target{}, "unsupported_platform"
+	}
+	generation, err := memberGeneration(r.svc.db.WithContext(ctx), c.FabricID, tg.DeviceID)
+	d := resolved.Device
+	if err != nil || generation != tg.MemberGeneration || d.ID != tg.DeviceID || d.IdentityConflict ||
+		d.IdentityGeneration != tg.IdentityGeneration || d.IP != tg.DeviceIP || d.Name != tg.DeviceName {
+		return access.Target{}, "scope_changed"
+	}
+	return resolved, ""
 }
 
 // settleCollection counts targets and finishes the collection.
 func (r *Runner) settleCollection(ctx context.Context, id int64, code string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := r.svc.settleCollection(ctx, id, code); err != nil {
+	fabricID, err := r.svc.settleCollection(ctx, id, code)
+	if err != nil {
 		r.log.ErrorContext(ctx, "fabric collection outcome not recorded", slog.Int64("collection_id", id), slog.Any("error", err))
+		return
+	}
+	if fabricID == 0 {
+		return
+	}
+	assessmentCtx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer done()
+	if err := r.svc.assessFabric(assessmentCtx, fabricID, &id); err != nil {
+		r.log.ErrorContext(ctx, "fabric assessment failed", slog.Int64("fabric_id", fabricID), slog.Any("error", err))
 	}
 }
 
 // settleCollection fails unfinished targets with code (when set) and
-// records the collection's counts and final status.
-func (s *Service) settleCollection(ctx context.Context, id int64, code string) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+// returns a fabric to assess only to the worker that finished the collection.
+func (s *Service) settleCollection(ctx context.Context, id int64, code string) (int64, error) {
+	var fabricID int64
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := s.now()
-		if code != "" {
-			if err := tx.Model(&CollectionTarget{}).Where("collection_id = ? AND status IN ?", id, []TargetStatus{TargetPending, TargetRunning}).
-				Updates(map[string]any{"status": TargetFailed, "error_code": code, "finished_at": now}).Error; err != nil {
-				return fmt.Errorf("fabric: fail collection targets %d: %w", id, err)
+		var c Collection
+		// A concurrent evidence insert needs a foreign-key reference to this batch.
+		if err := tx.Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).Take(&c, id).Error; err != nil {
+			return fmt.Errorf("fabric: settle collection %d: %w", id, err)
+		}
+		expected := CollectionRunning
+		if code == "fabric_busy" {
+			expected = CollectionQueued
+		}
+		if c.Status != expected {
+			return nil
+		}
+		fabricID = c.FabricID
+		var unfinished []CollectionTarget
+		if err := tx.Where("collection_id = ? AND status IN ?", id, []TargetStatus{TargetPending, TargetRunning}).
+			Order("id").Find(&unfinished).Error; err != nil {
+			return fmt.Errorf("fabric: unfinished collection targets %d: %w", id, err)
+		}
+		if len(unfinished) > 0 && code == "" {
+			code = "internal_error"
+		}
+		for _, tg := range unfinished {
+			if err := s.finishSnapshot(tx, c, tg, nil, nil, code); err != nil {
+				return err
 			}
 		}
 		var rows []struct {
@@ -275,11 +320,12 @@ func (s *Service) settleCollection(ctx context.Context, id int64, code string) e
 		case n[TargetComplete]+n[TargetPartial] == 0:
 			status = CollectionFailed
 		}
-		return tx.Model(&Collection{}).Where("id = ?", id).Updates(map[string]any{
+		return tx.Model(&Collection{}).Where("id = ? AND status = ?", id, c.Status).Updates(map[string]any{
 			"status": status, "complete_count": n[TargetComplete], "partial_count": n[TargetPartial],
 			"failed_count": n[TargetFailed], "error_code": code, "finished_at": now,
 		}).Error
 	})
+	return fabricID, err
 }
 
 // collectSwitch gathers a leased device's requested evidence in probe order.
@@ -293,8 +339,9 @@ func (r *Runner) collectSwitch(ctx context.Context, target access.Target, dims [
 		return nil
 	})
 	for _, dim := range dims {
-		if _, ok := out[dim]; !ok {
+		if _, ok := out[dim]; !ok || dialErr != nil {
 			out[dim] = failedDimension(dialErr)
+			sw.Coverage = sw.Coverage.With(dim, evidence.StatusFailed)
 		}
 	}
 	return sw, out

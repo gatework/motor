@@ -476,7 +476,7 @@ func insertTargets(tx *gorm.DB, deploymentID int64, targets []prepared, actor in
 	for _, p := range targets {
 		d := p.target.Device
 		rows = append(rows, Target{
-			Managed: managed, DeploymentID: deploymentID, DeviceID: d.ID, DeviceIP: d.IP, DeviceName: d.Name,
+			IdentitySnapshot: p.target.Identity(), Managed: managed, DeploymentID: deploymentID, DeviceID: d.ID, DeviceIP: d.IP, DeviceName: d.Name,
 			DeviceVendor: d.Vendor, DeviceModel: d.Model, Profile: p.target.Profile,
 			Script: p.in.Script, ScriptSHA256: p.sum, CommandCount: p.command, Status: TargetPending,
 		})

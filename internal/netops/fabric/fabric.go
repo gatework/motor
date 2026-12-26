@@ -14,6 +14,7 @@ import (
 	"github.com/gatework/fabric/observation"
 
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/assurance"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -73,6 +74,8 @@ type Canceller interface {
 
 // Service manages fabrics, membership, evidence and changes.
 type Service struct {
+	assurance *assurance.Service
+	allowed   func(context.Context, int64, string) (bool, error)
 	db        *gorm.DB
 	tasks     Enqueuer
 	cancel    Canceller
@@ -85,7 +88,7 @@ type Service struct {
 // NewService returns the fabric service.
 func NewService(db *gorm.DB, tasks Enqueuer, cancel Canceller, inventory Inventory, resolver Resolver, cfg Config) *Service {
 	return &Service{
-		db: db, tasks: tasks, cancel: cancel, inventory: inventory, resolver: resolver,
+		assurance: assurance.New(db, nil, nil, assurance.Config{}), db: db, tasks: tasks, cancel: cancel, inventory: inventory, resolver: resolver,
 		cfg: cfg.withDefaults(), now: time.Now,
 	}
 }
@@ -263,23 +266,8 @@ func (s *Service) summarize(ctx context.Context, sum *Summary) error {
 
 // members returns the devices assigned to a fabric, ordered by name.
 func (s *Service) members(ctx context.Context, fabricID int64) ([]device.Device, error) {
-	var ids []int64
-	if err := s.db.WithContext(ctx).Model(&Member{}).Where("fabric_id = ?", fabricID).
-		Pluck("device_id", &ids).Error; err != nil {
-		return nil, fmt.Errorf("fabric: members %d: %w", fabricID, err)
-	}
-	byID, err := s.inventory.Lookup(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("fabric: %w", err)
-	}
-	out := make([]device.Device, 0, len(byID))
-	for _, id := range ids {
-		if d, ok := byID[id]; ok {
-			out = append(out, d)
-		}
-	}
-	sortDevices(out)
-	return out, nil
+	members, _, err := s.membersWithGenerations(ctx, fabricID)
+	return members, err
 }
 
 func normalize(in *Input) error {

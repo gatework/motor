@@ -4,10 +4,10 @@ go 1.27.5
 
 require (
 	github.com/casbin/casbin/v3 v3.11.0
-	github.com/gatework/fabric v0.24.0
+	github.com/gatework/fabric v0.25.0
 	github.com/gatework/firemon v0.26.0
-	github.com/gatework/go-netdisco v0.1.2
-	github.com/gatework/go-zabbix v0.5.0
+	github.com/gatework/go-netdisco v0.4.0
+	github.com/gatework/go-zabbix v0.9.0
 	github.com/gatework/net-connector v0.26.0
 	github.com/gatework/netops v1.1.0
 	github.com/gatework/wireless v0.19.0
