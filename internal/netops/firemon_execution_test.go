@@ -41,11 +41,11 @@ func (reviewPrincipals) Policy(context.Context) (authz.Policy, error) {
 func (reviewPrincipals) AuthVersion(context.Context, int64) (int64, bool, error) { return 1, true, nil }
 
 // This adapter is the device boundary. The worker performs the usual FireMon
-// source checks, lease, preflight, PAN-OS commit, readback and receipt writes.
+// source checks, lease and live assessment before refusing an unisolated commit.
 type simulatedPAN struct {
-	config  string
-	reads   int
-	commits int
+	config string
+	reads  int
+	writes int
 }
 
 func (*simulatedPAN) Prompt() string { return "test@lab-pa(active)>" }
@@ -54,21 +54,12 @@ func (*simulatedPAN) ReadResponse(context.Context, string) (terminal.Response, e
 }
 func (*simulatedPAN) Close() error                             { return nil }
 func (d *simulatedPAN) Config(context.Context) (string, error) { d.reads++; return d.config, nil }
-func (*simulatedPAN) ExecuteScript(context.Context, access.Script) (access.Result, error) {
-	return access.Result{}, errors.New("PAN-OS needs a commit")
-}
-func (d *simulatedPAN) CommitScript(_ context.Context, script access.Script) (access.Result, error) {
-	d.commits++
-	var res access.Result
-	for _, cmd := range script {
-		d.config += cmd.Text + "\n"
-		res.Attempts = append(res.Attempts, access.Attempt{Command: cmd.Text, Written: len(cmd.Text) + 1, Complete: true, Output: "ok"})
-		res.Accepted++
-	}
-	return res, nil
+func (d *simulatedPAN) ExecuteScript(context.Context, access.Script) (access.Result, error) {
+	d.writes++
+	return access.Result{}, errors.New("PAN-OS needs an isolated commit")
 }
 
-func TestFiremonManagedExecutionWithReadback(t *testing.T) {
+func TestFiremonManagedPANRequiresIsolation(t *testing.T) {
 	ctx := t.Context()
 	db := dbtest.New(t)
 	addr := os.Getenv("MOTOR_TEST_REDIS_ADDR")
@@ -200,13 +191,8 @@ func TestFiremonManagedExecutionWithReadback(t *testing.T) {
 	call(18, "GET", path, nil, &detail)
 	var receipt deploy.TargetDetail
 	call(18, "GET", fmt.Sprintf("%s/targets/%d", path, target.ID), nil, &receipt)
-	if detail.Status != deploy.StatusSucceeded || detail.SucceededCount != 1 || !receipt.Attempted || len(receipt.Receipts) != target.CommandCount ||
-		receipt.CompletedSteps != target.CommandCount || target.CommandCount == 0 || fake.commits != 1 || fake.reads != 2 {
-		t.Fatalf("deployment=%s, receipts=%d/%d, committed=%d, configuration reads=%d, failure=%s", detail.Status, len(receipt.Receipts), target.CommandCount, fake.commits, fake.reads, receipt.ErrorCode)
-	}
-	for _, step := range receipt.Receipts {
-		if !step.Complete || step.Output != "ok" {
-			t.Fatalf("incomplete receipt %+v", step)
-		}
+	if detail.Status != deploy.StatusFailed || detail.SucceededCount != 0 || receipt.Attempted || len(receipt.Receipts) != 0 ||
+		receipt.CompletedSteps != 0 || target.CommandCount == 0 || fake.writes != 0 || fake.reads != 1 || receipt.ErrorCode != "precondition_failed" {
+		t.Fatalf("deployment=%s, receipts=%d/%d, writes=%d, configuration reads=%d, failure=%s", detail.Status, len(receipt.Receipts), target.CommandCount, fake.writes, fake.reads, receipt.ErrorCode)
 	}
 }

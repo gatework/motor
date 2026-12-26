@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Limit Firemon deployments on PAN-OS to live assessment when the worker
+  cannot prove ownership of both the configuration and commit locks.
+  The target fails with `precondition_failed` before Motor records write
+  intent or sends a change. Candidate platforms accept only driver-recognised read
+  commands in raw scripts. Readback also checks the driver before sending.
+
 ## [0.3.1] - 2026-12-25
 
 - Use `netops/set/ipset` for Firemon network fields. Each field accepts a single address, CIDR or full range. Reject scoped addresses and comma lists before building a protected network.

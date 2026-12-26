@@ -74,3 +74,22 @@ func TestWriteFailureCode(t *testing.T) {
 		}
 	}
 }
+
+func TestRawScriptCannotChangeSharedCandidate(t *testing.T) {
+	t.Parallel()
+	const op = "\r\nadmin@fw(active)> "
+	tg := Target{Device: device.Device{IP: "192.0.2.1"}, Profile: "palo_alto", Config: ConnectionConfig{Credentials: Credentials{Username: "admin", Password: "fixture"}, CommandTimeout: time.Second}}
+	tr := connectortest.NewDialer(t, []connectortest.Step{
+		connectortest.Send(op), connectortest.Reply("set cli pager off\n", op),
+		connectortest.Hangup("exit\n"),
+	})
+	s, err := open(t.Context(), tg, tr, vendors.Builtin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	result, err := s.ExecuteScript(t.Context(), Script{{Text: "show system info"}, {Text: "set deviceconfig system hostname fw"}})
+	if failure.Reason(err) != "candidate_control" || result.Accepted != 0 || len(result.Attempts) != 0 || result.MayHaveWritten() {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}

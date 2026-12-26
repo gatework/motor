@@ -44,7 +44,6 @@ type ManagedSession interface {
 	Prompt() string
 	Config(ctx context.Context) (string, error)
 	ReadResponse(ctx context.Context, command string) (terminal.Response, error)
-	CommitScript(ctx context.Context, script access.Script) (access.Result, error)
 }
 
 // CheckedOperation binds domain verification to the session used for the write.

@@ -10,6 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/gatework/netops/failure"
+
 	"github.com/gatework/motor/internal/netops/deploy"
 	"github.com/gatework/motor/internal/netops/firemon"
 	"github.com/gatework/motor/internal/platform/apperr"
@@ -167,9 +169,10 @@ func (n *Module) checkFiremon(ctx context.Context, actor int64, plan deploy.Mana
 	if err := read(ctx, false); err != nil {
 		return deploy.CheckedOperation{}, err
 	}
-	op := deploy.CheckedOperation{Write: sess.ExecuteScript, Verify: func(ctx context.Context) error { return read(ctx, true) }}
+	// Motor can assess PAN-OS state, but this worker cannot prove ownership
+	// of both device-side locks. Fail before the runner records write intent.
 	if current.Vendor == "paloalto" {
-		op.Write = sess.CommitScript
+		return deploy.CheckedOperation{}, failure.New(failure.CodeUnsupported, "motor: shared candidate").Because("candidate_isolation")
 	}
-	return op, nil
+	return deploy.CheckedOperation{Write: sess.ExecuteScript, Verify: func(ctx context.Context) error { return read(ctx, true) }}, nil
 }
