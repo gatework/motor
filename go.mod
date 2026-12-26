@@ -4,13 +4,13 @@ go 1.27.5
 
 require (
 	github.com/casbin/casbin/v3 v3.11.0
-	github.com/gatework/fabric v0.25.0
-	github.com/gatework/firemon v0.26.0
+	github.com/gatework/fabric v0.26.1
+	github.com/gatework/firemon v0.28.2
 	github.com/gatework/go-netdisco v0.4.0
 	github.com/gatework/go-zabbix v0.9.0
-	github.com/gatework/net-connector v0.26.0
-	github.com/gatework/netops v1.1.0
-	github.com/gatework/wireless v0.19.0
+	github.com/gatework/net-connector v0.27.0
+	github.com/gatework/netops v1.2.1
+	github.com/gatework/wireless v0.20.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-redis/redis_rate/v10 v10.0.1
@@ -51,8 +51,8 @@ require (
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
-	github.com/gatework/expect v0.10.1 // indirect
-	github.com/gatework/netparse v0.1.0 // indirect
+	github.com/gatework/expect v0.10.2 // indirect
+	github.com/gatework/netparse v0.2.0 // indirect
 	github.com/gin-contrib/sse v1.2.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect

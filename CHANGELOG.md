@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
+### Fixed
+
+- Test Firemon snapshot compatibility against the linked model version. The
+  early console label remains valid only for model 16. Newer models must
+  reparse archived input before using it as current evidence.
+- Upgrade to Firemon v0.28.2 (model 19). Recollect or reimport archived source before relying on model 16 snapshots. Rebuild plans and approvals before applying changes.
+
 ## [0.5.0] - 2026-12-26
 
 - Correlate endpoint locations and port bindings across Fabric, Netdisco and Zabbix.

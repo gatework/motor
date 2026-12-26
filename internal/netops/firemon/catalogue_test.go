@@ -2,6 +2,7 @@ package firemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -99,9 +100,20 @@ func TestLegacySnapshotKeepsNativeLinesAndRequiresCurrentModelForChange(t *testi
 
 func TestSnapshotParserIdentity(t *testing.T) {
 	t.Parallel()
+	// The early console's label is an alias only for model 16. A newer
+	// SDK must reparse those snapshots, even when the text is unchanged.
+	current := fmt.Sprintf("firemon/v0.24.0-model%d", fm.ModelVersion)
+	if got := parserVersion(); got != current {
+		t.Fatalf("snapshot parser label = %q, want %q", got, current)
+	}
 	for label, want := range map[string]bool{
-		parserVersion(): true, "firemon/v0.23.0-model16": true,
-		"firemon/v0.23.0-model15": false, "firemon/unknown-model16": false, "": false,
+		current:                   true,
+		"firemon/v0.23.0-model16": fm.ModelVersion == 16,
+		"firemon/v0.24.0-model16": fm.ModelVersion == 16,
+		"firemon/v0.23.0-model15": false,
+		"firemon/v0.23.0-model19": false,
+		"firemon/unknown-model16": false,
+		"":                        false,
 	} {
 		if got := (Snapshot{ParserVersion: label}).usesCurrentParser(); got != want {
 			t.Errorf("parser %q: got %v, want %v", label, got, want)
