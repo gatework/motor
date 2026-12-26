@@ -53,6 +53,19 @@ _Avoid_: delivery, order, work order
 A network element in the inventory. Netdisco owns discovered fields; operators
 own manual fields such as group and remarks.
 
+**Device identity generation**:
+A revision of the physical device at a management address. Routine syncs and
+operator edits retain it. Confirming an observed serial after a conflict
+advances the generation, invalidates prior approvals and returns the device
+to pending status. The confirmation retains both serials, operator, reason
+and time.
+
+**Device identity conflict**:
+A different known serial was discovered at an existing management address.
+The approved inventory remains visible with the latest candidate serial.
+Access stays blocked until an operator verifies that candidate. An empty
+candidate cannot be confirmed.
+
 **Device group**:
 An operator-defined folder of devices. A group's marker assigns newly
 discovered devices automatically.
@@ -173,3 +186,10 @@ A member with conflicting or missing HA evidence cannot receive a change.
 **Password recovery request** is a time-limited request to reset the password
 of an active account through its registered mailbox. Its link is valid for
 one password change. The worker sends the link and PostgreSQL holds its digest.
+
+## 联合诊断与变更复核
+
+- **端口绑定** 将设备身份代次和规范接口名关联到 Netdisco 端口、可选端点和 Zabbix 主机与监控项。自动匹配必须唯一，冲突须人工处理。
+- **联合诊断** 是按请求保存的只读观测，关联端点、专线、接口、Fabric 网段和监控。历史诊断不能充当执行时的实时证据。
+- **影响范围** 由目标设备本地 VLAN、承载端口和聚合成员确定。命中的绑定和专线监控成为必需证据，随计划冻结。
+- **业务复核** 在配置回读后验证运行态和必需外部证据。结果未知或退化时停止整批，保留已验证的配置结论，人工复核后剩余目标必须重新规划和审批。

@@ -50,6 +50,8 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.GET("/fabrics/endpoints", z.Require(PermQuery), h.endpoints)
 	r.GET("/fabrics/collections/:collectionId", z.Require(PermQuery), h.collection)
 	r.GET("/devices/:id/fabric-change-targets/:targetId", z.Require(PermQuery), h.deviceChangeTarget)
+	r.GET("/fabrics/changes/:changeId/checks", z.Require(PermQuery), h.checks)
+	r.POST("/fabrics/changes/:changeId/reviews", z.Require(PermApprove), h.recordReview)
 	r.GET("/fabrics/changes/:changeId", z.Require(PermQuery), h.change)
 	r.PUT("/fabrics/changes/:changeId/approval", z.Require(PermApprove), h.approve)
 	r.POST("/fabrics/changes/:changeId/execute", z.Require(PermExecute), h.execute)

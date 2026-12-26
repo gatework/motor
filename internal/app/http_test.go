@@ -95,6 +95,16 @@ func (c *client) login(username, password string) {
 
 func newApp(t *testing.T, options ...func(*config.Config)) (http.Handler, *gorm.DB) {
 	t.Helper()
+	a, db := newTestApp(t, options...)
+	h, err := a.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h, db
+}
+
+func newTestApp(t *testing.T, options ...func(*config.Config)) (*app.App, *gorm.DB) {
+	t.Helper()
 	db, url := dbtest.NewWithURL(t)
 	addr := os.Getenv(envRedis)
 	if addr == "" {
@@ -127,11 +137,7 @@ func newApp(t *testing.T, options ...func(*config.Config)) (http.Handler, *gorm.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = a.Close() })
-	h, err := a.Handler()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return h, db
+	return a, db
 }
 
 func TestHTTP_DictionaryDetail(t *testing.T) {
@@ -201,6 +207,9 @@ func TestHTTP_AccessControl(t *testing.T) {
 		want         int
 	}{
 		{http.MethodGet, "/api/v1/netops/circuits", nil, http.StatusOK},
+		{http.MethodGet, "/api/v1/netops/port-bindings", nil, http.StatusForbidden},
+		{http.MethodPost, "/api/v1/netops/assessments", map[string]any{}, http.StatusForbidden},
+		{http.MethodPost, "/api/v1/netops/fabrics/changes/1/reviews", map[string]any{}, http.StatusForbidden},
 		{http.MethodGet, "/api/v1/netops/circuits/999", nil, http.StatusNotFound},
 		{http.MethodPost, "/api/v1/netops/circuits", map[string]any{}, http.StatusForbidden},
 		{http.MethodGet, "/api/v1/netops/firemon/options", nil, http.StatusOK},

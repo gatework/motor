@@ -8,6 +8,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -50,6 +51,9 @@ type Firemon struct {
 // Fabric configures VXLAN/EVPN fabrics. Executing changes is off unless
 // enabled; previews always work.
 type Fabric struct {
+	MaxEvidenceAge   time.Duration `mapstructure:"max_evidence_age"`
+	ReviewInterval   time.Duration `mapstructure:"review_interval"`
+	ReviewTimeout    time.Duration `mapstructure:"review_timeout"`
 	ChangesEnabled   bool          `mapstructure:"changes_enabled"`
 	CollectParallel  int           `mapstructure:"collect_parallel"`
 	DeviceTimeout    time.Duration `mapstructure:"device_timeout"`
@@ -89,6 +93,8 @@ type Diagnostic struct {
 
 // Netdisco locates the inventory source. An empty URL disables sync.
 type Netdisco struct {
+	Tenant   string `mapstructure:"tenant"`
+	TimeZone string `mapstructure:"time_zone"`
 	URL      string `mapstructure:"url"`
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
@@ -97,8 +103,10 @@ type Netdisco struct {
 
 // Zabbix locates the monitoring API. An empty URL disables traffic.
 type Zabbix struct {
-	URL   string `mapstructure:"url"`
-	Token string `mapstructure:"token"`
+	Version string   `mapstructure:"version"`
+	Rules   []string `mapstructure:"rules"`
+	URL     string   `mapstructure:"url"`
+	Token   string   `mapstructure:"token"`
 }
 
 // DeviceCredentials sign in to devices.
@@ -211,6 +219,9 @@ func (c Config) Validate() error {
 	if err := c.Recovery.validate(); err != nil {
 		errs = append(errs, err)
 	}
+	if f := c.Fabric; f.MaxEvidenceAge < 0 || f.ReviewInterval < 0 || f.ReviewTimeout < 0 || f.ReviewTimeout > 24*time.Hour || f.ReviewTimeout > 0 && f.ReviewInterval > f.ReviewTimeout {
+		errs = append(errs, errors.New("config: fabric evidence age, interval or review timeout invalid"))
+	}
 	if c.Database.URL == "" {
 		errs = append(errs, errors.New("config: database.url is required (MOTOR_DATABASE_URL)"))
 	}
@@ -245,7 +256,7 @@ func setDefaults(v *viper.Viper) {
 
 // defaults declares every key with its default value.
 func defaults() map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"http.addr":                      ":8000",
 		"http.read_timeout":              30 * time.Second,
 		"http.write_timeout":             60 * time.Second,
@@ -308,15 +319,30 @@ func defaults() map[string]any {
 		"device.host_key_policy":         "strict",
 		"device.login_timeout":           30 * time.Second,
 		"device.command_timeout":         60 * time.Second,
-		"netdisco.url":                   "",
-		"netdisco.username":              "",
-		"netdisco.password":              "",
-		"netdisco.api_key":               "",
-		"zabbix.url":                     "",
-		"zabbix.token":                   "",
 		"device.username":                "",
 		"device.password":                "",
 		"device.enable_password":         "",
 		"device.known_hosts":             "",
+	}
+
+	maps.Copy(out, assuranceDefaults())
+	return out
+}
+
+func assuranceDefaults() map[string]any {
+	return map[string]any{
+		"netdisco.tenant":         "",
+		"netdisco.time_zone":      "",
+		"zabbix.version":          "7.4",
+		"zabbix.rules":            []string{},
+		"fabric.max_evidence_age": 5 * time.Minute,
+		"fabric.review_interval":  5 * time.Second,
+		"fabric.review_timeout":   2 * time.Minute,
+		"netdisco.url":            "",
+		"netdisco.username":       "",
+		"netdisco.password":       "",
+		"netdisco.api_key":        "",
+		"zabbix.url":              "",
+		"zabbix.token":            "",
 	}
 }

@@ -63,6 +63,9 @@ func (s *Service) CreateChange(ctx context.Context, actor, fabricID int64, in Ch
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return ChangeDetail{}, fmt.Errorf("fabric: find change request: %w", err)
 	}
+	if err := checkReviewBarrier(s.db.WithContext(ctx), fabricID, in.VNI, time.Time{}); err != nil {
+		return ChangeDetail{}, err
+	}
 	cands, err := s.plan(ctx, fabricID, in.ChangeSpec)
 	if err != nil {
 		return ChangeDetail{}, err
@@ -81,6 +84,16 @@ func (s *Service) CreateChange(ctx context.Context, actor, fabricID int64, in Ch
 		Direction: in.Direction, SourceDeviceID: &in.SourceDeviceID, Status: ChangeDraft, TargetCount: len(cands),
 		Version: 1, CreatedBy: actor, CreatedAt: s.now(), UpdatedAt: s.now(),
 	}
+	rows := make([]ChangeTarget, 0, len(cands))
+	for i, c := range cands {
+		p := c.plan
+		rows = append(rows, ChangeTarget{
+			AssuranceScope: p.scope, DeviceID: p.device.ID, Position: i + 1, DeviceIP: p.device.IP, DeviceName: p.device.Name,
+			Profile: p.profile, VLAN: p.vlan, Plan: string(p.plan), PlanSHA256: p.planSHA256,
+			ExpectedFingerprint: p.fingerprint, Commands: p.commands, Rollback: p.rollback, Status: ChangeTargetPending,
+		})
+	}
+	ch.ReviewDigest = reviewDigest(ch, rows)
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&ch).Error; err != nil {
 			if database.IsDuplicate(err) {
@@ -88,14 +101,8 @@ func (s *Service) CreateChange(ctx context.Context, actor, fabricID int64, in Ch
 			}
 			return fmt.Errorf("fabric: create change: %w", err)
 		}
-		rows := make([]ChangeTarget, 0, len(cands))
-		for i, c := range cands {
-			p := c.plan
-			rows = append(rows, ChangeTarget{
-				ChangeID: ch.ID, DeviceID: p.device.ID, Position: i + 1, DeviceIP: p.device.IP, DeviceName: p.device.Name,
-				Profile: p.profile, VLAN: p.vlan, Plan: string(p.plan), PlanSHA256: p.planSHA256,
-				ExpectedFingerprint: p.fingerprint, Commands: p.commands, Rollback: p.rollback, Status: ChangeTargetPending,
-			})
+		for i := range rows {
+			rows[i].ChangeID = ch.ID
 		}
 		if err := tx.Create(&rows).Error; err != nil {
 			return fmt.Errorf("fabric: create change targets: %w", err)
@@ -203,9 +210,15 @@ func (s *Service) ExecuteChange(ctx context.Context, actor, id, version int64) e
 
 // verifyDraftPlans rejects stale previews while retaining their history.
 func verifyDraftPlans(db *gorm.DB, ch Change) error {
+	if err := checkReviewBarrier(db, ch.FabricID, ch.VNI, ch.CreatedAt); err != nil {
+		return err
+	}
 	var targets []ChangeTarget
 	if err := db.Where("change_id = ?", ch.ID).Order("position").Find(&targets).Error; err != nil {
 		return fmt.Errorf("fabric: load plans for change %d: %w", ch.ID, err)
+	}
+	if ch.ReviewDigest == "" || ch.ReviewDigest != reviewDigest(ch, targets) {
+		return errPlanUnavailable
 	}
 	return verifyStoredPlans(ch, targets)
 }
@@ -214,7 +227,7 @@ func verifyStoredPlans(ch Change, targets []ChangeTarget) error {
 	if len(targets) == 0 || len(targets) != ch.TargetCount || ch.SourceDeviceID == nil || *ch.SourceDeviceID <= 0 || ch.Direction != "" {
 		return errPlanUnavailable
 	}
-	spec := ChangeSpec{Kind: ch.Kind, VNI: ch.VNI, SourceDeviceID: *ch.SourceDeviceID}
+	spec := ChangeSpec{RequiredPorts: targets[0].AssuranceScope.RequiredPorts, Kind: ch.Kind, VNI: ch.VNI, SourceDeviceID: *ch.SourceDeviceID}
 	seen := map[int64]bool{}
 	for i, tg := range targets {
 		if tg.ChangeID != ch.ID || tg.Position != i+1 || tg.Status != ChangeTargetPending || tg.Attempted || seen[tg.DeviceID] ||
@@ -286,7 +299,7 @@ func (s *Service) enqueueChange(ctx context.Context, ch Change) error {
 
 // changeBudget is how long a change of n targets may run.
 func (s *Service) changeBudget(n int) time.Duration {
-	return time.Duration(max(n, 1))*(s.cfg.DeviceTimeout+time.Minute) + 5*time.Minute
+	return time.Duration(max(n, 1))*(4*s.cfg.DeviceTimeout+s.assurance.Timeout()+time.Minute) + 5*time.Minute
 }
 
 func (s *Service) loadChange(db *gorm.DB, id int64) (Change, error) {

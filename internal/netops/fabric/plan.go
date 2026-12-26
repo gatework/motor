@@ -35,11 +35,12 @@ const (
 // the direction. Omitted targets mean every other leaf; an explicit empty
 // list is rejected.
 type ChangeSpec struct {
-	SourceDeviceID  int64   `json:"sourceDeviceId" binding:"required,gt=0"`
-	Kind            string  `json:"kind" binding:"required,oneof=svi_gateway_add vlan_vni_add svi_acl"`
-	VNI             int     `json:"vni" binding:"required,min=1,max=16777214"`
-	Direction       string  `json:"direction" binding:"omitempty,oneof=in out"`
-	TargetDeviceIDs []int64 `json:"targetDeviceIds" binding:"omitempty,max=500,dive,gt=0"`
+	RequiredPorts   []string `json:"requiredPorts,omitempty" binding:"max=64,dive,required,max=160"`
+	SourceDeviceID  int64    `json:"sourceDeviceId" binding:"required,gt=0"`
+	Kind            string   `json:"kind" binding:"required,oneof=svi_gateway_add vlan_vni_add svi_acl"`
+	VNI             int      `json:"vni" binding:"required,min=1,max=16777214"`
+	Direction       string   `json:"direction" binding:"omitempty,oneof=in out"`
+	TargetDeviceIDs []int64  `json:"targetDeviceIds" binding:"omitempty,max=500,dive,gt=0"`
 }
 
 // Candidate is one target device and whether the change applies to it.
@@ -66,6 +67,7 @@ type Candidates struct {
 
 // plannedTarget is a ready target with its bound execution plan.
 type plannedTarget struct {
+	scope       TargetScope
 	device      device.Device
 	profile     string
 	vlan        int
@@ -216,6 +218,11 @@ func (s *Service) candidate(ctx context.Context, m model, byID map[int64]device.
 	p, err := bindPlan(d, resolved.Profile, int(target.VLAN), target.Plan)
 	if err != nil {
 		c.Reason = "plan_invalid"
+		return c
+	}
+	p.scope, err = s.freezeTarget(ctx, m, spec, resolved, p.vlan)
+	if err != nil {
+		c.Reason = "assurance_unavailable"
 		return c
 	}
 	c.group, c.Commands, c.plan = groupReady, p.commands, &p

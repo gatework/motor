@@ -16,6 +16,7 @@ import (
 
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/assurance"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/netops/fabric"
 	"github.com/gatework/motor/internal/platform/apperr"
@@ -49,16 +50,19 @@ func (q *queue) EnqueueContext(_ context.Context, t *asynq.Task, _ ...asynq.Opti
 	return &asynq.TaskInfo{}, nil
 }
 
+func allowOperator(context.Context, int64, string) (bool, error) { return true, nil }
+
 type canceller struct{}
 
 func (canceller) CancelProcessing(string) error { return nil }
 
 // network is a set of fake NX-OS devices keyed by IP. A device answers
-// "show running-config" with its configuration and every other show command
-// with empty output; ExecuteScript applies its write function.
+// "show running-config" with its configuration. Per-device responses override
+// the healthy runtime fixtures, including after ExecuteScript applies a write.
 type network struct {
 	mu      sync.Mutex
 	configs map[string]string
+	shows   map[string]map[string]string
 	writes  map[string]func(string) string
 	execErr error
 }
@@ -71,11 +75,63 @@ type session struct {
 func (s session) Show(_ context.Context, command string) (string, error) {
 	s.net.mu.Lock()
 	defer s.net.mu.Unlock()
-	body := ""
-	if command == "show running-config" {
-		body = s.net.configs[s.ip]
+	if body, ok := s.net.shows[s.ip][command]; ok {
+		return body, nil
 	}
-	return body, nil
+	if command == "show running-config" {
+		return s.net.configs[s.ip], nil
+	}
+	return healthyRuntime[command], nil
+}
+
+var healthyRuntime = map[string]string{
+	"show nve peers": `Interface Peer-IP State LearnType Uptime Router-Mac
+--------- ------- -----
+nve1 10.0.1.200 Up CP 1d n/a
+`,
+	"show nve vni": `Interface VNI Multicast-group State Mode Type [BD/VRF] Flags
+--------- -------- ----------------- ----- ---- ------------------ -----
+nve1 10010 UnicastBGP Up CP L2 [10] SA
+`,
+	"show interface brief": `Ethernet        VLAN    Type Mode   Status  Reason                 Speed     Port
+Interface                                                                    Ch #
+--------------------------------------------------------------------------------
+Eth1/1          10      eth  access up      none                      10G(D) --
+`,
+	"show bgp l2vpn evpn summary": `BGP summary information for VRF default, address family L2VPN EVPN
+BGP router identifier 10.0.0.11, local AS number 65001
+BGP table version is 41223920, L2VPN EVPN config peers 1, capable peers 1
+Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd
+10.0.0.1 4 65001 8523629 274406 41223920 0 0 27w0d 2212
+`,
+	"show ip ospf neighbors": `OSPF Process ID 10 VRF default
+Total number of neighbors: 1
+Neighbor ID Pri State Up Time Address Interface
+10.0.0.1 1 FULL/ - 27w1d 10.1.0.2 Eth1/49
+`,
+	"show port-channel summary": `Group Port-       Type     Protocol  Member Ports
+      Channel
+--------------------------------------------------------------------------------
+10    Po10(SU)    Eth      LACP      Eth1/1(P) Eth1/2(P)
+`,
+	"show vpc brief": `vPC domain id                     : 10
+Peer status                       : peer adjacency formed ok
+vPC keep-alive status             : peer is alive
+Configuration consistency status  : success
+Per-vlan consistency status       : success
+Type-2 consistency status         : success
+vPC role                          : primary
+Number of vPCs configured         : 1
+Virtual-peerlink mode             : Enabled
+vPC Peer-link status
+id    Port   Status Active vlans
+--    ----   ------ -------------------------------------------------
+1     Po100  up     1,10
+vPC status
+Id    Port          Status Consistency Reason                Active vlans
+--    ------------  ------ ----------- ------                ---------------
+10    Po10          up     success     success               10
+`,
 }
 
 func (s session) ExecuteScript(_ context.Context, script access.Script) (access.Result, error) {
@@ -113,7 +169,7 @@ func setup(t *testing.T, changesEnabled bool) fixture {
 	db := dbtest.New(t)
 	ctx := t.Context()
 	f := fixture{db: db, leases: access.NewLeases(db), leaf: map[string]device.Device{},
-		net: &network{configs: map[string]string{}, writes: map[string]func(string) string{}}}
+		net: &network{shows: map[string]map[string]string{}, configs: map[string]string{}, writes: map[string]func(string) string{}}}
 	for i, name := range []string{"SZX9-LEF01", "SZX9-LEF02", "SZX9-LEF03"} {
 		d := device.Device{IP: "10.9.0." + string(rune('1'+i)), Name: name, Vendor: "cisco", OS: "nx-os",
 			Role: "leaf_switch", Type: "switch", Status: device.StatusActive,
@@ -129,6 +185,7 @@ func setup(t *testing.T, changesEnabled bool) fixture {
 	devices := device.NewService(db)
 	f.svc = fabric.NewService(db, &queue{}, canceller{}, devices, resolver{devices: devices},
 		fabric.Config{ChangesEnabled: changesEnabled, DeviceTimeout: time.Minute})
+	f.svc.SetAssurance(assurance.New(db, nil, nil, assurance.Config{}), allowOperator)
 	f.runner = fabric.NewRunner(f.svc, f.leases, f.net.dial, slog.New(slog.DiscardHandler))
 	var err error
 	f.fabric, err = f.svc.Create(ctx, 1, fabric.Input{Code: "SZX9", Name: "深圳九区", RuntimeMinutes: 5, ConfigMinutes: 30})
@@ -232,6 +289,9 @@ func TestCollection_StoresEvidenceAndAssesses(t *testing.T) {
 	}
 	if err := f.leases.Acquire(ctx, f.leaf["SZX9-LEF02"].ID, "probe", time.Minute); err != nil {
 		t.Fatalf("device after collection: Acquire() = %v, want the read lease released", err)
+	}
+	if err := f.leases.Release(ctx, f.leaf["SZX9-LEF02"].ID, "probe", access.OutcomeKnown, ""); err != nil {
+		t.Fatal(err)
 	}
 	nodes, err := f.svc.Nodes(ctx, f.fabric.ID)
 	if err != nil || len(nodes) != 3 || nodes[0].Role != "leaf" || nodes[0].Coverage["configuration"] != "complete" {
@@ -442,7 +502,7 @@ func TestCollection_LegacyEvidenceRequiresRecollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range nodes {
-		if n.DeviceID == d.ID && (n.Coverage["configuration"] != "not_requested" || n.ObservedAt != nil || len(n.Counts) != 0) {
+		if n.DeviceID == d.ID && (n.Coverage["configuration"] != "missing" || n.ObservedAt != nil || len(n.Counts) != 0) {
 			t.Fatalf("legacy node = %+v", n)
 		}
 	}
@@ -518,6 +578,7 @@ func TestChange_RequiresEnabledAndStopsAfterFailure(t *testing.T) {
 	devices := device.NewService(f.db)
 	enabled := fabric.NewService(f.db, &queue{}, canceller{}, devices, resolver{devices: devices},
 		fabric.Config{ChangesEnabled: true, DeviceTimeout: time.Minute})
+	enabled.SetAssurance(assurance.New(f.db, nil, nil, assurance.Config{}), allowOperator)
 	runner := fabric.NewRunner(enabled, f.leases, f.net.dial, slog.New(slog.DiscardHandler))
 	f.net.execErr = errors.New("refused") // nothing written: the first target fails cleanly
 	reviewed, err := enabled.ApproveChange(ctx, 2, ch.ID, fabric.Review{Version: ch.Version, WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Hour)})
@@ -561,6 +622,8 @@ func TestEndpoints_RejectsPartialKeyword(t *testing.T) {
 func TestEndpoints_MatchesMACAcrossDimensions(t *testing.T) {
 	t.Parallel()
 	f := setup(t, false)
+	collected := f.collect(t, "942cdf77-e52a-40ac-a989-44769ab50736")
+	target := collected.Targets[0]
 	now := time.Now()
 	rows := []fabric.Observation{
 		{Dimension: string(fabricdevice.DimMACs), Data: json.RawMessage(`{"format":1,"facts":[{"mac":"0050.56BF.12AB","port":"Eth1/1"}]}`)},
@@ -568,7 +631,9 @@ func TestEndpoints_MatchesMACAcrossDimensions(t *testing.T) {
 		{Dimension: string(fabricdevice.DimMACIPs), Data: json.RawMessage(`{"format":1,"facts":[{"mac":"00-50-56-bf-12-ab","ip":"192.0.2.20"}]}`)},
 	}
 	for i := range rows {
-		rows[i].DeviceID = f.leaf["SZX9-LEF01"].ID
+		rows[i].DeviceID, rows[i].FabricID = target.DeviceID, f.fabric.ID
+		rows[i].MemberGeneration, rows[i].IdentityGeneration = target.MemberGeneration, target.IdentityGeneration
+		rows[i].CollectionID, rows[i].AttemptCollectionID = &collected.ID, &collected.ID
 		rows[i].Status, rows[i].AttemptStatus = "complete", "complete"
 		rows[i].ObservedAt, rows[i].AttemptedAt = now, now
 	}

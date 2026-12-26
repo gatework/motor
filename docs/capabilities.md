@@ -50,11 +50,14 @@ rules become permission keys; GET-for-write disappears.
 | Legacy (`network-device*`) | New | Permission | Status |
 |---|---|---|---|
 | GET list / `:id` / PUT `:id` | `devices`, `devices/:id` (PUT carries `version`, `groupSource`, `classificationSource`) | `network:device:{list,query,edit}` | done |
+| Device serial conflict | `POST devices/:id/confirm-identity` with `version`, `identityGeneration`, current pending `serial` and `reason` | `network:device:confirm-identity` | done |
 | GET `options` | `devices/options` | `network:device:list` | done |
 | GET `sync-status`, POST `sync` | `GET devices/sync`, `POST devices/sync` (task `device:sync`) | `network:device:{list,sync}` | done |
 | GET `export` | `GET devices/export` (CSV) | `network:device:export` | done |
 | PUT `assign-group` | `PUT devices/group` | `network:device:edit` | done |
 | `network-device-group` CRUD | `device-groups` (tree with counts), `device-groups/:id` | `network:device-group:*` | done |
+
+Inventory publishes a Netdisco refresh only after all pages pass identity validation. A changed known serial preserves the previous facts and sets `identityConflict` and `pendingSerial`. Confirm the latest nonempty candidate after investigating the device and releasing any lease. Confirmation archives the decision, advances `identityGeneration` and returns the device to `pending`. Rediscover and activate the device before use. Recheck all bindings for the new generation.
 
 ## Circuits (circuit) — phase 3, reference module
 
@@ -63,7 +66,22 @@ rules become permission keys; GET-for-write disappears.
 | list / `:id` / create / update / delete | `circuits`, `circuits/:id`, `DELETE circuits/:id?version=` | `network:circuit:{list,query,create,edit,remove}` | done |
 | `options`, `export` | `circuits/options`, `circuits/export` | `network:circuit:{list,export}` | done |
 | `zabbix/hosts`, `zabbix/items` | `zabbix/hosts`, `zabbix/hosts/:hostId/items` | `network:circuit:edit` | done |
-| `:id/traffic?period=` | `circuits/:id/traffic?period=1h|6h|24h|7d` | `network:circuit:traffic` | done |
+| `:id/traffic?period=` | `circuits/:id/traffic?period=` (1h, 6h, 24h, 7d) | `network:circuit:traffic` | done |
+
+Zabbix host and item IDs are decimal strings. Both option endpoints return `items` and `hasMore`. New and changed rate bindings require live ownership and unit checks. Traffic uses Unix seconds, history through 24h and trends for 7d. For each series, inspect `state`, `lastSampleAt`, `partial`, `stale`, `missing`, `truncated` and `invalid`. Rates in `points[].bps`, `currentBps` and `peakBps` may be null. Preserve observed zero values.
+
+## Port diagnosis and bindings (assurance)
+
+| Operation | Endpoint | Permission |
+|---|---|---|
+| Start or replay a diagnosis | `POST assessments` with a UUID `requestKey` | `network:assurance:query` |
+| Inspect the caller's diagnosis | `GET assessments/:id` | `network:assurance:query` |
+| Page through current and unresolved bindings | `GET port-bindings?deviceId=` | `network:assurance:query` |
+| Set a manual binding | `POST port-bindings` (version zero) or `PUT port-bindings/:id` with the current version | `network:assurance:edit` |
+
+Select a device and port, a circuit, an exact IP or MAC, or a fabric and VNI. Fabric and VNI filters constrain endpoint searches. Without either filter, Netdisco can locate inventory ports independently. Paths retain separate coverage, ownership and source timestamps. A `complete` diagnosis can report a degraded port. Inspect each source's evidence before acting.
+
+Bindings belong to one inventory generation and canonical interface. A manual selection takes precedence. Automatic matches require a complete path and edit permission to persist. Resolve ambiguous or pending matches explicitly. Netdisco uses the exact server port name. An optional endpoint requires fresh MAC learning and an IP query additionally requires a current IP binding with a known VRF. Zabbix bindings identify the host and the `status`, `in` or `out` items. Active circuit monitoring must remain covered.
 
 ## Device access (access) — phase 3
 
@@ -117,9 +135,11 @@ Prefix `fabrics`. Keys `network:fabric:{list,query,edit,collect,preview,approve,
 
 Motor uses the Fabric SDK's `observation` package for evidence and `review` for offline planning and verification. The two supported changes are adding a missing VLAN/VNI mapping and adding an address to an existing anycast SVI. Each requires a standard leaf and a target leaf in the same fabric. Inventory names must match the observed hostnames. Management addresses must be distinct and match the configuration when present. The SDK cannot compare ACL rules and their dependencies, so `svi_acl` remains unavailable with reason `acl_verification_unsupported`.
 
-Each target stores a format 2 review document and a digest over its exact bytes. Motor checks all targets at approval, at enqueueing and before the worker opens its first session. It also checks the live configuration before writing each target and verifies the entire modeled readback. Motor owns device leases, execution, receipts and quarantine.
+A preview accepts optional `requiredPorts` in addition to interfaces carrying the VLAN, its SVI and relevant aggregate members. Every requested port must have a verified binding on each target. Each `targets[].assuranceScope` freezes the source and target identities, membership generations and applicable bindings and policy. The change's `reviewDigest` covers the request, ordered target scopes and digests of the format 2 review documents.
 
-After upgrading, collect fresh evidence and create a new preview with a new request key for any plan in the previous format. Previous documents remain readable in change history. They cannot be approved or executed. An incompatible document in a queued batch stops the entire batch before any device write.
+The worker checks all targets before the first write and rechecks each target immediately before its write. Inspect configuration readback (`verified`), runtime health (`runtimeResult`) and required Netdisco and Zabbix evidence (`businessResult`) separately. Business samples must postdate readback. A result of `not_required` means the scope has no required business observations. If a change stops, inspect its checks and record the disposition. A review leaves the original outcome and any quarantine in place. If a target failed after successful configuration readback, review the change before creating a fresh preview on that fabric and VNI.
+
+A membership's `generation` changes on reassignment. Collection targets retain `memberGeneration` and `identityGeneration`. Evidence from a different assignment or device cannot satisfy the current checks. After upgrading, collect fresh evidence and create a new preview with a new request key for any plan missing the current review digest or scope. Previous documents remain readable in change history. They cannot be approved or executed. An incompatible document in a queued batch stops the entire batch before any device write.
 
 | Area | New | Status |
 |---|---|---|
@@ -128,6 +148,8 @@ After upgrading, collect fresh evidence and create a new preview with a new requ
 | Endpoints | `fabrics/endpoints` | done |
 | Collection | `fabrics/:id/collections` (+POST), `fabrics/collections/:collectionId` → task `fabric:collect`, periodic `fabric:schedule` | done |
 | Change | `fabrics/:id/change-candidates`, `fabrics/:id/changes` (+POST preview), `fabrics/changes/:changeId` (+PUT `/approval`, POST `/execute` and `/cancel`) → task `fabric:change`, periodic `fabric:recover` | done |
+| Change evidence | `GET fabrics/changes/:changeId/checks` requires `network:fabric:query` | done |
+| Review of a failed or uncertain change | `POST fabrics/changes/:changeId/reviews` with a reason requires `network:fabric:approve` | done |
 
 ## Wireless (wireless) — phase 6
 
@@ -148,6 +170,7 @@ Controller lists return `accessPoints`, `onlineAccessPoints`, `clients`, `lastCo
 
 | Legacy worker | New |
 |---|---|
+| port diagnosis | task `assurance:assess`, periodic `assurance:recover` |
 | inventory sync worker (DB claim) | task `device:sync`, unique per process |
 | delivery runner (DB claim + device lease) | task `deploy:target` on queue `critical` |
 | firewall offline worker, collection worker | tasks `firemon:{import,collect,analyze,design,lifecycle}`, periodic `firemon:discover` and `firemon:recover` |

@@ -2,12 +2,14 @@ package circuit_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/gatework/go-zabbix"
 
 	"github.com/gatework/motor/internal/netops/circuit"
+	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
 )
 
@@ -94,21 +96,45 @@ func TestService_Lifecycle(t *testing.T) {
 	}
 }
 
-type trafficMetrics struct{}
+type trafficMetrics struct {
+	bindings func([]zabbix.RateBinding)
+	queries  func([]zabbix.TrafficQuery)
+}
 
 func (trafficMetrics) Hosts(context.Context, string) (zabbix.MonitoredHostList, error) {
 	return zabbix.MonitoredHostList{}, errors.New("unexpected host search")
 }
 
-func (trafficMetrics) Items(context.Context, string, string) (zabbix.MonitoredItemList, error) {
+func (trafficMetrics) Items(context.Context, zabbix.HostID, string) (zabbix.MonitoredItemList, error) {
 	return zabbix.MonitoredItemList{}, errors.New("unexpected item search")
 }
 
-func (trafficMetrics) Item(_ context.Context, id string) (zabbix.MonitoredItem, error) {
-	return zabbix.MonitoredItem{ID: id, HostID: "1", Status: "0", ValueType: "3", Units: "bps"}, nil
+func (m trafficMetrics) ResolveRateBindings(_ context.Context, pairs []zabbix.RateBinding) ([]zabbix.RateBindingResult, error) {
+	if m.bindings != nil {
+		m.bindings(pairs)
+	}
+	var out []zabbix.RateBindingResult
+	for _, p := range pairs {
+		out = append(out, zabbix.RateBindingResult{
+			Host: zabbix.MonitoredHost{ID: p.HostID},
+			Item: zabbix.MonitoredItem{ID: p.ItemID, HostID: p.HostID, Status: "0", ValueType: "3", Units: "bps"},
+		})
+	}
+	return out, nil
 }
 
-func (trafficMetrics) Traffic(_ context.Context, q zabbix.TrafficQuery) (zabbix.TrafficSeries, error) {
+func (m trafficMetrics) TrafficBatch(_ context.Context, queries []zabbix.TrafficQuery) ([]zabbix.TrafficResult, error) {
+	if m.queries != nil {
+		m.queries(queries)
+	}
+	out := make([]zabbix.TrafficResult, len(queries))
+	for i, q := range queries {
+		out[i].Series, out[i].Err = sample(q)
+	}
+	return out, nil
+}
+
+func sample(q zabbix.TrafficQuery) (zabbix.TrafficSeries, error) {
 	switch q.ItemID {
 	case "11":
 		zero := float64(0)
@@ -125,7 +151,18 @@ func (trafficMetrics) Traffic(_ context.Context, q zabbix.TrafficQuery) (zabbix.
 
 func TestTrafficKeepsIndependentSeriesEvidence(t *testing.T) {
 	t.Parallel()
-	s := circuit.NewService(dbtest.New(t), trafficMetrics{})
+	batches := 0
+	s := circuit.NewService(dbtest.New(t), trafficMetrics{queries: func(queries []zabbix.TrafficQuery) {
+		batches++
+		if len(queries) != 3 || queries[0].ItemID != "11" || queries[1].ItemID != "12" || queries[2].ItemID != "13" {
+			t.Fatal("directions or unbound item changed")
+		}
+		for _, q := range queries {
+			if q.From != queries[0].From || q.Till != queries[0].Till || q.UseTrends {
+				t.Fatal("inconsistent windows")
+			}
+		}
+	}})
 	in := input("CT-100")
 	in.A.ZabbixHostID, in.A.ZabbixInItem, in.A.ZabbixOutItem = "1", "11", "12"
 	in.Z.ZabbixHostID, in.Z.ZabbixInItem = "1", "13"
@@ -134,7 +171,7 @@ func TestTrafficKeepsIndependentSeriesEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr, err := s.Traffic(t.Context(), c.ID, "1h")
-	if err != nil || len(tr.Series) != 4 {
+	if err != nil || len(tr.Series) != 4 || batches != 1 {
 		t.Fatalf("Traffic = %+v, %v", tr, err)
 	}
 	got := tr.Series
@@ -142,5 +179,101 @@ func TestTrafficKeepsIndependentSeriesEvidence(t *testing.T) {
 		got[1].State != circuit.StateUnavailable || got[2].State != circuit.StateEmpty || !got[2].Stale ||
 		got[3].State != circuit.StateUnbound || got[3].ItemID != "" {
 		t.Fatalf("traffic evidence = %+v", got)
+	}
+}
+
+func TestBindingIdentityAndValidation(t *testing.T) {
+	t.Parallel()
+	s := circuit.NewService(nil, trafficMetrics{})
+	for _, id := range []circuit.HostID{"", "0", "01", "-1", "3.2", "9e8", "abc", "123456789012345678901234567890123"} {
+		if _, err := s.ZabbixItems(t.Context(), id, ""); !errors.Is(err, apperr.ErrInvalid) {
+			t.Errorf("host %q: %v", id, err)
+		}
+	}
+	for _, id := range []circuit.ItemID{"0", "01", "1.2", "9e8", "-1", "123456789012345678901234567890123"} {
+		in := input("invalid")
+		in.A.ZabbixHostID, in.A.ZabbixInItem = "1", id
+		if _, err := s.Create(t.Context(), 1, in); !errors.Is(err, circuit.ErrBinding) {
+			t.Errorf("invalid item %q: %v", id, err)
+		}
+	}
+	in := input("duplicate")
+	in.A.ZabbixHostID, in.A.ZabbixInItem, in.A.ZabbixOutItem = "1", "10", "10"
+	if _, err := s.Create(t.Context(), 1, in); !errors.Is(err, circuit.ErrBinding) {
+		t.Fatalf("duplicate directions: %v", err)
+	}
+	in.A.ZabbixOutItem, in.Z.ZabbixHostID, in.Z.ZabbixOutItem = "", "2", "10"
+	if _, err := s.Create(t.Context(), 1, in); !errors.Is(err, circuit.ErrBinding) {
+		t.Fatalf("duplicate endpoints: %v", err)
+	}
+}
+
+func TestBindingRefreshesOnlyChangedEndpoints(t *testing.T) {
+	t.Parallel()
+	const wide = "12345678901234567890123456789012"
+	var calls [][]zabbix.RateBinding
+	s := circuit.NewService(dbtest.New(t), trafficMetrics{bindings: func(pairs []zabbix.RateBinding) {
+		calls = append(calls, pairs)
+	}})
+	ctx := t.Context()
+	in := input("C-1")
+	in.A.ZabbixHostID, in.A.ZabbixInItem, in.A.ZabbixOutItem = wide, "11", "12"
+	in.Z.ZabbixHostID, in.Z.ZabbixOutItem = "2", "13"
+	c, err := s.Create(ctx, 1, in)
+	if err != nil || len(calls) != 1 || len(calls[0]) != 3 || calls[0][0].HostID != wide {
+		t.Fatalf("create: %+v, %v", calls, err)
+	}
+	in.Notes, in.Version = "unrelated", c.Version
+	c, err = s.Update(ctx, 1, c.ID, in)
+	if err != nil || len(calls) != 1 {
+		t.Fatalf("unrelated edit: %+v, %v", calls, err)
+	}
+	in.Z.Interface, in.Version = "Eth1/9", c.Version
+	if _, err = s.Update(ctx, 1, c.ID, in); err != nil || len(calls) != 2 || len(calls[1]) != 1 || calls[1][0].ItemID != "13" {
+		t.Fatalf("changed interface: %+v, %v", calls, err)
+	}
+	partial := input("C-2")
+	partial.A.ZabbixHostID = "3"
+	if _, err = s.Create(ctx, 1, partial); err != nil {
+		t.Fatal(err)
+	}
+	for _, monitored := range []bool{true, false} {
+		list, err := s.All(ctx, circuit.Filter{Monitored: &monitored})
+		if err != nil || len(list) != 1 || (list[0].ID == c.ID) != monitored {
+			t.Fatalf("monitored=%t returned %d, %v", monitored, len(list), err)
+		}
+	}
+}
+
+type choiceMetrics struct{ trafficMetrics }
+
+func (choiceMetrics) Hosts(context.Context, string) (zabbix.MonitoredHostList, error) {
+	return zabbix.MonitoredHostList{HasMore: true, Items: []zabbix.MonitoredHost{
+		{ID: "18446744073709551619", Name: "edge", Host: "edge-1", Status: "0", MaintenanceStatus: "0"},
+	}}, nil
+}
+
+func (choiceMetrics) Items(_ context.Context, id zabbix.HostID, _ string) (zabbix.MonitoredItemList, error) {
+	return zabbix.MonitoredItemList{Items: []zabbix.MonitoredItem{
+		{ID: "18446744073709551620", HostID: id, Name: "input", Key: "net.if.in", Units: "bps", LastValue: "hidden"},
+	}}, nil
+}
+
+func TestBindingChoicesPreserveHTTPFields(t *testing.T) {
+	t.Parallel()
+	s := circuit.NewService(nil, choiceMetrics{})
+	hosts, err := s.ZabbixHosts(t.Context(), "edge")
+	if err != nil || len(hosts.Items) != 1 {
+		t.Fatalf("hosts=%v, err=%v", hosts, err)
+	}
+	if data, err := json.Marshal(hosts); err != nil || string(data) != `{"items":[{"id":"18446744073709551619","name":"edge","host":"edge-1"}],"hasMore":true}` {
+		t.Fatalf("host JSON = %s, err=%v", data, err)
+	}
+	items, err := s.ZabbixItems(t.Context(), hosts.Items[0].ID, "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := json.Marshal(items); err != nil || string(data) != `{"items":[{"id":"18446744073709551620","hostId":"18446744073709551619","name":"input","key":"net.if.in","units":"bps"}],"hasMore":false}` {
+		t.Fatalf("item JSON = %s, err=%v", data, err)
 	}
 }

@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+- Correlate endpoint locations and port bindings across Fabric, Netdisco and Zabbix.
+- Require fresh scoped evidence at Fabric write intent and after readback. Record configuration, runtime and business outcomes separately. Stop a batch on inconclusive evidence.
+- Protect generic deployment against inventory and connection drift. Preserve zero samples and report missing or incomplete circuit traffic.
+- Apply migrations 37–41 and refresh collections before approving new plans. See [migration guidance](docs/assurance.md).
+
 ## [0.4.0] - 2026-12-26
 
 - Use the shared connector for script execution and refresh wireless identity checks. Preserve the independent approval boundary in Motor.
@@ -111,7 +118,10 @@ All notable changes to this project are documented here. The format follows
 - Target receipts and device quarantine releases record which operation was
   verified. Partial wireless and fabric observations retain their coverage.
 
-[Unreleased]: https://github.com/gatework/motor/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/gatework/motor/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/gatework/motor/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/gatework/motor/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/gatework/motor/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/gatework/motor/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/gatework/motor/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/gatework/motor/compare/v0.1.0...v0.1.1

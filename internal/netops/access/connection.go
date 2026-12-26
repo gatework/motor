@@ -100,8 +100,9 @@ type ConnectionInput struct {
 // Target is a resolved, ready device: everything needed to open a session.
 // It holds credentials and must never be logged or stored.
 type Target struct {
-	Device  device.Device
-	Profile string
+	ConnectionVersion int64
+	Device            device.Device
+	Profile           string
 
 	Config ConnectionConfig
 }
@@ -208,7 +209,7 @@ func (s *Connections) Resolve(ctx context.Context, deviceID int64, mode Mode) (T
 	}
 	cred := s.credentials(c.Profile)
 	return Target{
-		Device: d, Profile: c.Profile,
+		Device: d, Profile: c.Profile, ConnectionVersion: c.Version,
 		Config: ConnectionConfig{
 			Port: c.Port, Protocol: c.Protocol,
 			Credentials:   cred,
@@ -259,10 +260,13 @@ func (s *Connections) effective(d device.Device, setting *ConnectionSetting) Con
 	}
 	c.Reason = s.reason(d, c)
 	c.ReadReady = c.Reason == ""
-	c.WriteReady = c.ReadReady && d.Status == device.StatusActive
+	c.WriteReady = c.ReadReady && d.Status == device.StatusActive && !d.IdentityConflict
 	c.WriteReason = c.Reason
 	if c.ReadReady && !c.WriteReady {
 		c.WriteReason = ReasonDevicePending
+	}
+	if d.IdentityConflict {
+		c.WriteReason = "identity_conflict"
 	}
 	return c
 }

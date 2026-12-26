@@ -9,8 +9,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/gatework/go-zabbix"
-
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -78,14 +76,6 @@ type Options struct {
 	Providers        []string `json:"providers"`
 	Regions          []string `json:"regions"`
 	Organizations    []string `json:"organizations"`
-}
-
-// Metrics reads Zabbix monitoring data. *zabbix.MetricsService implements it.
-type Metrics interface {
-	Hosts(ctx context.Context, keyword string) (zabbix.MonitoredHostList, error)
-	Items(ctx context.Context, hostID, keyword string) (zabbix.MonitoredItemList, error)
-	Item(ctx context.Context, id string) (zabbix.MonitoredItem, error)
-	Traffic(ctx context.Context, q zabbix.TrafficQuery) (zabbix.TrafficSeries, error)
 }
 
 // Service manages circuits.
@@ -227,7 +217,7 @@ func (s *Service) filtered(ctx context.Context, f Filter) *gorm.DB {
 		}
 	}
 	if f.Monitored != nil {
-		q = q.Where("(a_zabbix_host_id <> '' OR z_zabbix_host_id <> '') = ?", *f.Monitored)
+		q = q.Where(monitoredPredicate, *f.Monitored)
 	}
 	if f.DeviceID > 0 {
 		q = q.Where("a_device_id = ? OR z_device_id = ?", f.DeviceID, f.DeviceID)
@@ -245,43 +235,7 @@ func (s *Service) validate(ctx context.Context, in Input, cur *Circuit) error {
 	if in.A.DeviceID != nil && in.Z.DeviceID != nil && *in.A.DeviceID == *in.Z.DeviceID {
 		return ErrSameDevice
 	}
-	for i, e := range []Endpoint{in.A, in.Z} {
-		var prev *Endpoint
-		if cur != nil {
-			prev = &[]Endpoint{cur.A, cur.Z}[i]
-		}
-		if err := s.checkBinding(ctx, e, prev); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Service) checkBinding(ctx context.Context, e Endpoint, prev *Endpoint) error {
-	items := e.items()
-	if len(items) == 0 {
-		return nil
-	}
-	if e.ZabbixHostID == "" {
-		return ErrBinding.WithMessage("绑定监控项时必须选择 Zabbix 主机")
-	}
-	if prev != nil && prev.ZabbixHostID == e.ZabbixHostID &&
-		prev.ZabbixInItem == e.ZabbixInItem && prev.ZabbixOutItem == e.ZabbixOutItem {
-		return nil
-	}
-	if s.metrics == nil {
-		return ErrZabbixOff
-	}
-	for _, id := range items {
-		item, err := s.metrics.Item(ctx, id)
-		if err != nil {
-			return zabbixError(err)
-		}
-		if !item.IsRateFor(e.ZabbixHostID) {
-			return ErrBinding
-		}
-	}
-	return nil
+	return s.validateBindings(ctx, in, cur)
 }
 
 func normalize(in *Input) {
@@ -313,14 +267,4 @@ func writeError(err error) error {
 		return ErrDeviceNotFound
 	}
 	return fmt.Errorf("circuit: write: %w", err)
-}
-
-func zabbixError(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("circuit: zabbix: %w", err)
-	}
-	if errors.Is(err, zabbix.MetricErrorUnavailable) {
-		return ErrBinding
-	}
-	return fmt.Errorf("%w: %w", ErrZabbixUnavailable, err)
 }

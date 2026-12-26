@@ -84,6 +84,7 @@ type MemberFilter struct {
 
 // MemberView is a candidate device with its membership.
 type MemberView struct {
+	Generation  int64        `json:"generation"`
 	DeviceID    int64        `json:"deviceId"`
 	Name        string       `json:"name"`
 	IP          string       `json:"ip"`
@@ -425,7 +426,7 @@ func match(rules []compiledRule, name string) (*int64, MemberStatus, []int64) {
 
 func memberView(d device.Device, m Member) MemberView {
 	return MemberView{
-		DeviceID: d.ID, Name: d.Name, IP: d.IP, Model: d.Model, Role: roleName(d),
+		DeviceID: d.ID, Name: d.Name, IP: d.IP, Model: d.Model, Role: roleName(d), Generation: m.Generation,
 		FabricID: m.FabricID, Source: m.Source, Status: m.Status, RuleVersion: m.RuleVersion, Version: m.Version,
 	}
 }

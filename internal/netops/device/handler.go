@@ -17,12 +17,13 @@ import (
 const (
 	PermNetwork = "network"
 
-	PermList       = "network:device:list"
-	PermQuery      = "network:device:query"
-	PermEdit       = "network:device:edit"
-	PermSync       = "network:device:sync"
-	PermExport     = "network:device:export"
-	PermConnection = "network:device:connection"
+	PermList            = "network:device:list"
+	PermQuery           = "network:device:query"
+	PermEdit            = "network:device:edit"
+	PermSync            = "network:device:sync"
+	PermExport          = "network:device:export"
+	PermConnection      = "network:device:connection"
+	PermConfirmIdentity = "network:device:confirm-identity"
 
 	PermGroupList   = "network:device-group:list"
 	PermGroupCreate = "network:device-group:create"
@@ -37,7 +38,7 @@ func Permissions() []authz.Permission {
 	out = append(out, authz.Resource(PermNetwork, "network:device", "设备台账", 1,
 		authz.ActionList, authz.ActionQuery, authz.ActionEdit,
 		authz.Action{Name: "sync", Label: "同步"}, authz.ActionExport,
-		authz.Action{Name: "connection", Label: "连接设置"})...)
+		authz.Action{Name: "connection", Label: "连接设置"}, authz.Action{Name: "confirm-identity", Label: "核验设备身份"})...)
 	out = append(out, authz.Resource(PermNetwork, "network:device-group", "设备分组", 2,
 		authz.ActionList, authz.ActionCreate, authz.ActionEdit, authz.ActionRemove)...)
 	return out
@@ -65,6 +66,7 @@ func (h *Handler) Register(r gin.IRoutes, z *authz.Guard) {
 	r.PUT("/devices/group", z.Require(PermEdit), h.assignGroup)
 	r.GET("/devices/:id", z.Require(PermQuery), h.get)
 	r.PUT("/devices/:id", z.Require(PermEdit), h.update)
+	r.POST("/devices/:id/confirm-identity", z.Require(PermConfirmIdentity), h.confirmIdentity)
 
 	r.GET("/device-groups", z.Require(PermGroupList), h.groupTree)
 	r.POST("/device-groups", z.Require(PermGroupCreate), h.createGroup)
@@ -105,6 +107,17 @@ func (h *Handler) update(c *gin.Context) {
 		return
 	}
 	d, err := h.devices.Update(c.Request.Context(), auth.Actor(c), id, in)
+	httpx.Respond(c, d, err)
+}
+
+func (h *Handler) confirmIdentity(c *gin.Context) {
+	var in IdentityConfirmation
+	id, err := httpx.BindIDJSON(c, "id", &in)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	d, err := h.devices.ConfirmIdentity(c.Request.Context(), auth.Actor(c), id, in)
 	httpx.Respond(c, d, err)
 }
 

@@ -80,6 +80,59 @@ paths:
           description: Cancellation processed by the domain
           content: {application/json: {schema: {$ref: '#/components/schemas/Envelope'}}}
         default: {$ref: '#/components/responses/Failure'}
+  /devices/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getDevice
+      description: Requires network:device:query. A conflict retains the previous identity and blocks writes until the candidate serial is confirmed.
+      responses:
+        '200':
+          description: Current inventory device and pending hardware identity, if any
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data: {$ref: '#/components/schemas/InventoryDevice'}
+        default: {$ref: '#/components/responses/Failure'}
+  /devices/{id}/confirm-identity:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: confirmDeviceIdentity
+      description: Requires network:device:confirm-identity. Confirm the latest candidate serial on an unleased device. The previous identity is archived. The new generation must be rediscovered and activated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, identityGeneration, serial, reason]
+              properties:
+                version: {type: integer, minimum: 1}
+                identityGeneration: {type: integer, minimum: 1}
+                serial: {type: string, minLength: 1, maxLength: 512, description: Must match the current pendingSerial.}
+                reason: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        '200':
+          description: Device after identity confirmation
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        allOf:
+                          - {$ref: '#/components/schemas/InventoryDevice'}
+                          - properties:
+                              status: {const: pending}
+                              identityGeneration: {minimum: 2}
+                              identityConflict: {const: false}
+                              pendingSerial: {const: ''}
+        '409':
+          description: Stale version, generation or candidate, absent conflict, or device lease still present
+        default: {$ref: '#/components/responses/Failure'}
   /devices/{id}/capabilities:
     parameters: [{$ref: '#/components/parameters/ID'}]
     get:
@@ -110,6 +163,175 @@ paths:
                                 action: {enum: [editInventory,configureConnection,prepareDeployment]}
                                 available: {type: boolean}
                                 reason: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /circuits/{id}/traffic:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getCircuitTraffic
+      description: Requires network:circuit:traffic. Reads history through 24h and trends for 7d. All clocks are Unix seconds. A null rate indicates missing evidence. Zero is an observed rate.
+      parameters:
+        - {name: period, in: query, required: true, schema: {enum: [1h, 6h, 24h, 7d]}}
+      responses:
+        '200':
+          description: Both directions on both ends, or no series when monitoring is disabled
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [period, from, till, configured, series]
+                        properties:
+                          period: {enum: [1h, 6h, 24h, 7d]}
+                          from: {type: integer, format: int64}
+                          till: {type: integer, format: int64}
+                          configured: {type: boolean}
+                          series: {type: array, items: {$ref: '#/components/schemas/TrafficSeries'}}
+        default: {$ref: '#/components/responses/Failure'}
+  /zabbix/hosts:
+    get:
+      operationId: listZabbixHosts
+      description: Requires network:circuit:edit. Refine the keyword when hasMore is true.
+      parameters:
+        - {name: keyword, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Visible Zabbix hosts
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [items, hasMore]
+                        properties:
+                          hasMore: {type: boolean}
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              required: [id, name, host]
+                              properties:
+                                id: {$ref: '#/components/schemas/ZabbixID'}
+                                name: {type: string}
+                                host: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /zabbix/hosts/{hostId}/items:
+    get:
+      operationId: listZabbixItems
+      description: Requires network:circuit:edit. Lists rate items on the selected host.
+      parameters:
+        - {name: hostId, in: path, required: true, schema: {$ref: '#/components/schemas/ZabbixID'}}
+        - {name: keyword, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Eligible items and an indication of additional matches
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [items, hasMore]
+                        properties:
+                          hasMore: {type: boolean}
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              required: [id, hostId, name, key, units]
+                              properties:
+                                id: {$ref: '#/components/schemas/ZabbixID'}
+                                hostId: {$ref: '#/components/schemas/ZabbixID'}
+                                name: {type: string}
+                                key: {type: string}
+                                units: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
+  /assessments:
+    post:
+      operationId: startAssessment
+      description: Requires network:assurance:query. Enqueues a diagnosis. Repeating the same requestKey and normalized query returns the caller's existing assessment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AssessmentQuery'}
+      responses:
+        '200': {$ref: '#/components/responses/Assessment'}
+        '409': {description: Request key reused with a different query}
+        default: {$ref: '#/components/responses/Failure'}
+  /assessments/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getAssessment
+      description: Requires network:assurance:query. Results belong to the operator who requested the diagnosis.
+      responses:
+        '200': {$ref: '#/components/responses/Assessment'}
+        default: {$ref: '#/components/responses/Failure'}
+  /port-bindings:
+    get:
+      operationId: listPortBindings
+      description: Requires network:assurance:query. Includes pending and ambiguous bindings.
+      parameters:
+        - {name: deviceId, in: query, schema: {type: integer, minimum: 1}}
+        - {name: pageIndex, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 20}}
+      responses:
+        '200':
+          description: Device and port ordered page
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [list, count, pageIndex, pageSize]
+                        properties:
+                          list: {type: array, items: {$ref: '#/components/schemas/PortBinding'}}
+                          count: {type: integer}
+                          pageIndex: {type: integer}
+                          pageSize: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+    post:
+      operationId: createPortBinding
+      description: Requires network:assurance:edit. Verifies device generation, port identity and selected evidence sources before persisting a manual binding.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/BindingInput'}
+                - properties:
+                    version: {const: 0, default: 0}
+      responses:
+        '200': {$ref: '#/components/responses/PortBinding'}
+        default: {$ref: '#/components/responses/Failure'}
+  /port-bindings/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    put:
+      operationId: replacePortBinding
+      description: Requires network:assurance:edit. Replace the current version of a binding on the same device and port.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/BindingInput'}
+                - required: [version]
+                  properties:
+                    version: {type: integer, minimum: 1}
+      responses:
+        '200': {$ref: '#/components/responses/PortBinding'}
         default: {$ref: '#/components/responses/Failure'}
   /leases/{deviceId}/release:
     parameters:
@@ -398,6 +620,77 @@ paths:
         '200': {description: Updated cluster with selected member, confirmation receipt and independent role observations}
         '409': {description: The cluster changed or a device lease is held}
         default: {$ref: '#/components/responses/Failure'}
+  /fabrics/members:
+    get:
+      operationId: listFabricMembers
+      description: Requires network:fabric:list. Membership generation changes on reassignment, including a move away and back to the same fabric.
+      parameters:
+        - {name: fabricId, in: query, schema: {type: integer, minimum: 1}}
+        - {name: status, in: query, schema: {enum: [matched, conflict, unmatched, manual]}}
+        - {name: source, in: query, schema: {enum: [auto, manual]}}
+        - {name: keyword, in: query, schema: {type: string}}
+        - {name: pageIndex, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: pageSize, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 20}}
+      responses:
+        '200':
+          description: Membership page including the generation of each assignment
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          list:
+                            type: array
+                            items:
+                              type: object
+                              required: [deviceId, fabricId, generation, version]
+                              properties:
+                                deviceId: {type: integer}
+                                fabricId: {type: [integer, 'null']}
+                                generation: {type: integer}
+                                version: {type: integer}
+                          count: {type: integer}
+                          pageIndex: {type: integer}
+                          pageSize: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/collections/{collectionId}:
+    get:
+      operationId: getFabricCollection
+      description: Requires network:fabric:query. The worker can publish current evidence only while the membership and device generations match. A legacy generation of zero requires fresh collection.
+      parameters:
+        - {name: collectionId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        '200':
+          description: Collection and the identity captured for each target
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [id, fabricId, status, targets]
+                        properties:
+                          id: {type: integer}
+                          fabricId: {type: integer}
+                          status: {type: string}
+                          targets:
+                            type: array
+                            items:
+                              type: object
+                              required: [deviceId, memberGeneration, identityGeneration, status]
+                              properties:
+                                deviceId: {type: integer}
+                                memberGeneration: {type: integer}
+                                identityGeneration: {type: integer}
+                                status: {enum: [pending, running, complete, partial, failed]}
+                                errorCode: {type: string}
+        default: {$ref: '#/components/responses/Failure'}
   /fabrics/{id}/segments:
     parameters:
       - {$ref: '#/components/parameters/ID'}
@@ -528,9 +821,103 @@ paths:
                           windowStart: {type: string,format: date-time}
                           windowEnd: {type: string,format: date-time}
         default: {$ref: '#/components/responses/Failure'}
+  /fabrics/{id}/change-candidates:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: findFabricChangeCandidates
+      description: Requires network:fabric:preview. Checks affected ports and current source and target observations.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FabricChangeSpec'}
+      responses:
+        '200':
+          description: Eligible, unchanged and blocked targets
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data:
+                        type: object
+                        required: [ready, unchanged, blocked]
+                        properties:
+                          ready: {type: array, items: {$ref: '#/components/schemas/FabricCandidate'}}
+                          unchanged: {type: array, items: {$ref: '#/components/schemas/FabricCandidate'}}
+                          blocked: {type: array, items: {$ref: '#/components/schemas/FabricCandidate'}}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/{id}/changes:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: previewFabricChange
+      description: Requires network:fabric:preview. Creates a draft with a frozen evidence scope and a reviewDigest over the request and ordered target plans.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/FabricChangeSpec'}
+                - required: [requestKey, targetDeviceIds]
+                  properties:
+                    requestKey: {type: string, format: uuid}
+                    targetDeviceIds: {type: array, minItems: 1}
+      responses:
+        '200': {$ref: '#/components/responses/FabricChangeDetail'}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/changes/{changeId}:
+    parameters: [{$ref: '#/components/parameters/ChangeID'}]
+    get:
+      operationId: getFabricChange
+      description: Requires network:fabric:query. Inspect each assuranceScope and its required bindings before approval.
+      responses:
+        '200': {$ref: '#/components/responses/FabricChangeDetail'}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/changes/{changeId}/checks:
+    parameters: [{$ref: '#/components/parameters/ChangeID'}]
+    get:
+      operationId: listFabricChangeChecks
+      description: Requires network:fabric:query. Lists evidence and operator reviews in recording order.
+      responses:
+        '200':
+          description: Append-only checks for this change
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data: {type: array, items: {$ref: '#/components/schemas/FabricCheck'}}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/changes/{changeId}/reviews:
+    parameters: [{$ref: '#/components/parameters/ChangeID'}]
+    post:
+      operationId: recordFabricChangeReview
+      description: Requires network:fabric:approve. Appends an operator's disposition to a failed or uncertain change. The change stays stopped and retains its original outcome. After a verified target fails, review the change before previewing a new change on the same fabric and VNI.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, minLength: 1, maxLength: 1000}
+      responses:
+        '200':
+          description: Recorded review
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Envelope'}
+                  - properties:
+                      data: {$ref: '#/components/schemas/FabricCheck'}
+        default: {$ref: '#/components/responses/Failure'}
   /fabrics/changes/{changeId}/approval:
-    parameters:
-      - {name: changeId, in: path, required: true, schema: {type: integer, minimum: 1, format: int64}}
+    parameters: [{$ref: '#/components/parameters/ChangeID'}]
     put:
       operationId: approveFabricChange
       description: Requires network:fabric:approve. A user other than the creator approves the current draft revision. The execution window includes its start and excludes its end. The worker cancels pending targets if it starts after the window closes.
@@ -556,11 +943,12 @@ paths:
                   - properties:
                       data:
                         type: object
-                        required: [id, version, status, approvedBy, windowStart, windowEnd]
+                        required: [id, version, status, reviewDigest, approvedBy, windowStart, windowEnd]
                         properties:
                           id: {type: integer}
                           version: {type: integer}
                           status: {const: draft}
+                          reviewDigest: {type: string}
                           approvedBy: {type: integer}
                           windowStart: {type: string, format: date-time}
                           windowEnd: {type: string, format: date-time}
@@ -569,8 +957,263 @@ components:
   securitySchemes:
     bearerAuth: {type: http,scheme: bearer,bearerFormat: JWT}
   parameters:
+    ChangeID: {name: changeId, in: path, required: true, schema: {type: integer, minimum: 1, format: int64}}
     ID: {name: id,in: path,required: true,schema: {type: integer,minimum: 1,format: int64}}
   schemas:
+    InventoryDevice:
+      type: object
+      required: [id, ip, version, serial, status, identityGeneration, identityConflict, pendingSerial]
+      properties:
+        id: {type: integer, format: int64}
+        ip: {type: string}
+        version: {type: integer, minimum: 1}
+        serial: {type: string}
+        status: {type: string}
+        identityGeneration: {type: integer, minimum: 1, description: Hardware generation independent of inventory edits.}
+        identityConflict: {type: boolean}
+        pendingSerial: {type: string, description: Candidate serial pending confirmation.}
+        lastDiscoveredAt: {type: [string, 'null'], format: date-time}
+        lastSyncedAt: {type: [string, 'null'], format: date-time}
+    ZabbixID:
+      type: string
+      pattern: '^[1-9][0-9]{0,31}$'
+    TrafficSeries:
+      type: object
+      required: [side, direction, hostId, itemId, interface, mode, state, points, currentBps, peakBps, lastSampleAt, partial, stale, missing, truncated, invalid]
+      properties:
+        side: {enum: [a, z]}
+        direction: {enum: [in, out]}
+        hostId: {type: string}
+        itemId: {type: string}
+        interface: {type: string}
+        mode: {enum: [history, trend]}
+        state: {enum: [ok, empty, unavailable, unbound]}
+        points:
+          type: array
+          items:
+            type: object
+            required: [clock, bps]
+            properties:
+              clock: {type: integer, format: int64}
+              bps: {type: [number, 'null'], minimum: 0}
+        currentBps: {type: [number, 'null'], minimum: 0}
+        peakBps: {type: [number, 'null'], minimum: 0}
+        lastSampleAt: {type: [integer, 'null'], format: int64}
+        partial: {type: boolean}
+        stale: {type: boolean}
+        missing: {type: boolean}
+        truncated: {type: boolean}
+        invalid: {type: boolean}
+    AssessmentQuery:
+      type: object
+      description: Select a device and port, a circuit, an exact IP or MAC with optional fabric and VNI filters, or a fabric and VNI. Omit unused selectors.
+      required: [requestKey]
+      properties:
+        requestKey: {type: string, format: uuid}
+        deviceId: {type: integer, minimum: 0}
+        port: {type: string, maxLength: 160}
+        circuitId: {type: integer, minimum: 0}
+        endpoint: {type: string, maxLength: 64}
+        fabricId: {type: integer, minimum: 0}
+        vni: {type: integer, minimum: 0, maximum: 16777214}
+    Assessment:
+      type: object
+      required: [id, actor, query, status, result, createdAt, updatedAt]
+      properties:
+        id: {type: integer}
+        actor: {type: integer}
+        query: {$ref: '#/components/schemas/AssessmentQuery'}
+        status: {enum: [queued, running, complete, partial, failed]}
+        result: {type: [array, 'null'], items: {$ref: '#/components/schemas/Location'}}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    Location:
+      type: object
+      required: [deviceId, port, evidence]
+      properties:
+        deviceId: {type: integer}
+        dimension: {type: string}
+        identityGeneration: {type: integer}
+        memberGeneration: {type: integer}
+        collectionId: {type: integer}
+        source: {type: string}
+        path: {type: string}
+        vrf: {type: string}
+        bundle: {type: string}
+        members: {type: array, items: {type: string}}
+        owners: {type: array, items: {type: string}}
+        missing: {type: array, items: {type: string}}
+        conflict: {type: boolean}
+        fabricId: {type: integer}
+        vni: {type: integer}
+        vlan: {type: integer}
+        port: {type: string}
+        mac: {type: string}
+        ip: {type: string}
+        nextHop: {type: string}
+        coverage: {type: string}
+        observedAt: {type: string, format: date-time}
+        binding: {$ref: '#/components/schemas/PortBinding'}
+        evidence: {type: [array, 'null'], items: {$ref: '#/components/schemas/Evidence'}}
+    Evidence:
+      type: object
+      required: [source, port, result]
+      properties:
+        source: {type: string}
+        port: {type: string}
+        result: {enum: [pass, unknown, degraded, not_required]}
+        reason: {type: string}
+        observedAt: {type: string, format: date-time, description: Time observed by the source.}
+        endpoints: {type: array, items: {type: string}}
+        samples: {type: object, additionalProperties: {type: string}}
+        alerts: {type: array, items: {type: string}}
+    BindingInput:
+      type: object
+      description: Supply netdiscoPort, a Zabbix hostId and items, or both. An endpoint requires the exact Netdisco port. Use the device's current identityGeneration for generation.
+      required: [deviceId, generation, port]
+      properties:
+        deviceId: {type: integer, minimum: 1}
+        generation: {type: integer, minimum: 1}
+        version: {type: integer, minimum: 0}
+        port: {type: string, minLength: 1, maxLength: 160}
+        netdiscoPort: {type: string, maxLength: 160}
+        endpoint: {type: string, maxLength: 64}
+        hostId: {type: string, maxLength: 32}
+        items:
+          type: object
+          maxProperties: 3
+          properties:
+            status: {$ref: '#/components/schemas/ZabbixID'}
+            in: {$ref: '#/components/schemas/ZabbixID'}
+            out: {$ref: '#/components/schemas/ZabbixID'}
+          additionalProperties: false
+    PortBinding:
+      allOf:
+        - {$ref: '#/components/schemas/BindingInput'}
+        - type: object
+          required: [id, version, state, template, updatedBy, updatedAt]
+          properties:
+            id: {type: integer}
+            state: {enum: [manual, automatic, pending, ambiguous]}
+            template: {type: string}
+            updatedBy: {type: [integer, 'null']}
+            updatedAt: {type: string, format: date-time}
+    RequiredPorts:
+      type: array
+      maxItems: 64
+      description: Additional interfaces that must have verified bindings on every target.
+      items: {type: string, minLength: 1, maxLength: 160}
+    FabricChangeSpec:
+      type: object
+      required: [kind, sourceDeviceId, vni]
+      properties:
+        kind: {enum: [vlan_vni_add, svi_gateway_add, svi_acl], description: svi_acl remains unavailable.}
+        sourceDeviceId: {type: integer, minimum: 1}
+        vni: {type: integer, minimum: 1, maximum: 16777214}
+        direction: {enum: [in, out], description: Only for svi_acl.}
+        targetDeviceIds: {type: array, maxItems: 500, items: {type: integer, minimum: 1}}
+        requiredPorts: {$ref: '#/components/schemas/RequiredPorts'}
+    FabricCandidate:
+      type: object
+      required: [deviceId, name, ip, role, vlan]
+      properties:
+        deviceId: {type: integer}
+        name: {type: string}
+        ip: {type: string}
+        role: {type: string}
+        vlan: {type: [integer, 'null']}
+        reason: {type: string}
+        commands: {type: array, items: {type: string}}
+    AccessIdentity:
+      type: object
+      properties:
+        id: {type: integer}
+        generation: {type: integer}
+        connectionVersion: {type: integer}
+        ip: {type: string}
+        name: {type: string}
+        serial: {type: string}
+        role: {type: string}
+        vendor: {type: string}
+        os: {type: string}
+        model: {type: string}
+        type: {type: string}
+        protocol: {type: string}
+        profile: {type: string}
+        port: {type: integer}
+    TargetScope:
+      type: object
+      required: [fabricId, region, vni, source, target, sourceMember, targetMember, business]
+      properties:
+        fabricId: {type: integer}
+        region: {type: string}
+        vni: {type: integer}
+        source: {$ref: '#/components/schemas/AccessIdentity'}
+        target: {$ref: '#/components/schemas/AccessIdentity'}
+        sourceMember: {type: integer, description: Source membership generation.}
+        targetMember: {type: integer, description: Target membership generation.}
+        requiredPorts: {$ref: '#/components/schemas/RequiredPorts'}
+        business:
+          type: object
+          required: [ports, bindings, policy]
+          properties:
+            ports: {type: [array, 'null'], items: {type: string}}
+            bindings: {type: [array, 'null'], items: {$ref: '#/components/schemas/PortBinding'}}
+            policy: {type: string, description: Digest of applicable evidence policy.}
+    FabricChangeTarget:
+      type: object
+      required: [id, deviceId, position, vlan, status, attempted, verified, assuranceScope, runtimeResult, businessResult]
+      properties:
+        id: {type: integer}
+        deviceId: {type: integer}
+        position: {type: integer}
+        vlan: {type: integer}
+        status: {enum: [pending, running, succeeded, failed, uncertain, cancelled]}
+        planSha256: {type: string}
+        commands: {type: [array, 'null'], items: {type: string}}
+        rollback: {type: [array, 'null'], items: {type: string}}
+        attempted: {type: boolean}
+        verified: {type: boolean, description: Configuration readback result.}
+        assuranceScope: {$ref: '#/components/schemas/TargetScope'}
+        runtimeResult: {enum: [not_checked, pass, unknown, degraded]}
+        businessResult: {enum: [not_checked, not_required, pass, unknown, degraded]}
+        errorCode: {type: string}
+        receipts: {type: [array, 'null'], items: {type: object}}
+    FabricChangeDetail:
+      type: object
+      required: [id, version, fabricId, kind, status, reviewDigest, targets]
+      properties:
+        id: {type: integer}
+        version: {type: integer}
+        fabricId: {type: integer}
+        kind: {type: string}
+        vni: {type: integer}
+        sourceDeviceId: {type: [integer, 'null']}
+        status: {enum: [draft, queued, running, succeeded, failed, uncertain, cancelled]}
+        approvedBy: {type: [integer, 'null']}
+        windowStart: {type: [string, 'null'], format: date-time}
+        windowEnd: {type: [string, 'null'], format: date-time}
+        reviewDigest: {type: string}
+        targets: {type: array, items: {$ref: '#/components/schemas/FabricChangeTarget'}}
+    FabricCheck:
+      type: object
+      required: [id, changeId, targetId, phase, result, detail, actor, createdAt]
+      properties:
+        id: {type: integer}
+        changeId: {type: integer}
+        targetId: {type: [integer, 'null']}
+        phase: {enum: [preflight, before, runtime, business, review]}
+        result: {enum: [pass, degraded, unknown, not_required, reviewed]}
+        actor: {type: [integer, 'null']}
+        reason: {type: string}
+        createdAt: {type: string, format: date-time}
+        detail:
+          type: [object, 'null']
+          required: [result, evidence, attempts]
+          properties:
+            result: {enum: [pass, degraded, unknown, not_required]}
+            attempts: {type: integer}
+            evidence: {type: [array, 'null'], items: {$ref: '#/components/schemas/Evidence'}}
     Envelope:
       type: object
       required: [requestId,code,msg]
@@ -631,6 +1274,33 @@ components:
         createdAt: {type: string,format: date-time}
         finishedAt: {type: [string,'null'],format: date-time}
   responses:
+    FabricChangeDetail:
+      description: Change revision with target plans and verification results
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Envelope'}
+              - properties:
+                  data: {$ref: '#/components/schemas/FabricChangeDetail'}
+    PortBinding:
+      description: Verified port binding
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Envelope'}
+              - properties:
+                  data: {$ref: '#/components/schemas/PortBinding'}
+    Assessment:
+      description: Current diagnosis and available evidence
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Envelope'}
+              - properties:
+                  data: {$ref: '#/components/schemas/Assessment'}
     FiremonDeployment:
       description: Current managed policy deployment revision
       content:

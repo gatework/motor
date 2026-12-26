@@ -52,6 +52,12 @@ type Circuit struct {
 // TableName implements gorm's tabler.
 func (Circuit) TableName() string { return "circuits" }
 
+// HostID identifies a Zabbix host as a decimal string in storage and JSON.
+type HostID string
+
+// ItemID identifies a single monitoring item.
+type ItemID string
+
 // Endpoint is one end of a circuit.
 type Endpoint struct {
 	DeviceID       *int64  `json:"deviceId"`
@@ -61,21 +67,10 @@ type Endpoint struct {
 	IP             *string `json:"ip" binding:"omitempty,ip"`
 	ContactName    string  `json:"contactName" binding:"max=128"`
 	ContactPhone   string  `json:"contactPhone" binding:"max=64"`
-	ZabbixHostID   string  `json:"zabbixHostId" binding:"omitempty,numeric,max=32"`
+	ZabbixHostID   HostID  `json:"zabbixHostId" binding:"omitempty,numeric,max=32"`
 	ZabbixHostName string  `json:"zabbixHostName" binding:"max=512"`
-	ZabbixInItem   string  `json:"zabbixInItem" binding:"omitempty,numeric,max=32"`
-	ZabbixOutItem  string  `json:"zabbixOutItem" binding:"omitempty,numeric,max=32"`
-}
-
-// items returns the bound in and out item IDs that are set.
-func (e Endpoint) items() []string {
-	var out []string
-	for _, id := range []string{e.ZabbixInItem, e.ZabbixOutItem} {
-		if id != "" {
-			out = append(out, id)
-		}
-	}
-	return out
+	ZabbixInItem   ItemID  `json:"zabbixInItem" binding:"omitempty,numeric,max=32"`
+	ZabbixOutItem  ItemID  `json:"zabbixOutItem" binding:"omitempty,numeric,max=32"`
 }
 
 // Date is a calendar date without a time zone, written as 2006-01-02.

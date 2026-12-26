@@ -18,6 +18,7 @@ import (
 
 	"github.com/gatework/motor/internal/config"
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/assurance"
 	"github.com/gatework/motor/internal/netops/circuit"
 	"github.com/gatework/motor/internal/netops/deploy"
 	"github.com/gatework/motor/internal/netops/device"
@@ -30,6 +31,7 @@ import (
 
 // Module holds the network domains' services and handlers.
 type Module struct {
+	assurance   *assurance.Service
 	guard       *authz.Guard
 	wirelessSvc *wireless.Service
 	runKinds    map[string]runKind
@@ -58,13 +60,13 @@ type Module struct {
 // New constructs the network services using the application-owned connections.
 func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client, guard *authz.Guard, log *slog.Logger) (*Module, error) {
 	source, err := device.NewNetdisco(device.NetdiscoConfig{
-		URL: cfg.Netdisco.URL, Username: cfg.Netdisco.Username,
+		URL: cfg.Netdisco.URL, Tenant: cfg.Netdisco.Tenant, TimeZone: cfg.Netdisco.TimeZone, Username: cfg.Netdisco.Username,
 		Password: cfg.Netdisco.Password, APIKey: cfg.Netdisco.APIKey,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("netops: %w", err)
 	}
-	metrics, err := zabbixMetrics(cfg.Zabbix)
+	monitoring, err := monitoringClient(cfg.Zabbix)
 	if err != nil {
 		return nil, err
 	}
@@ -100,13 +102,7 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	n.wireless = wireless.NewRunner(wsvc, n.connections, leases, wireless.ConnectorDialer(), log)
 	n.wirelessHandler = wireless.NewHandler(wsvc)
 
-	fc := cfg.Fabric
-	fabrics := fabric.NewService(db, tasks, inspector, devices, n.connections, fabric.Config{
-		ChangesEnabled: fc.ChangesEnabled, CollectParallel: fc.CollectParallel,
-		DeviceTimeout: fc.DeviceTimeout, MaxChangeTargets: fc.MaxChangeTargets,
-	})
-	n.fabric = fabric.NewRunner(fabrics, leases, fabric.ConnectorDialer(), log)
-	n.fabricHandler = fabric.NewHandler(fabrics)
+	fabrics := n.setupFabric(cfg, tasks, inspector, devices, leases, source, monitoring, log)
 
 	fw := cfg.Firemon
 	firemons := firemon.NewService(db, tasks, inspector, devices, n.connections, firemon.Config{
@@ -133,22 +129,26 @@ func New(cfg config.Config, db *gorm.DB, rdb *redis.Client, tasks *asynq.Client,
 	n.deviceHandler = device.NewHandler(devices, device.NewGroups(db), n.syncer)
 	n.diagnosticHandler = diagnostic.NewHandler(n.diagnostics)
 	n.deployHandler = deploy.NewHandler(deployments)
+	var metrics circuit.Metrics
+	if monitoring != nil {
+		metrics = monitoring.Metrics()
+	}
 	n.circuitHandler = circuit.NewHandler(circuit.NewService(db, metrics))
 	n.accessHandler = access.NewHandler(n.connections, leases)
 	return n, nil
 }
 
-// zabbixMetrics returns nil, which circuit treats as "not configured", when
+// monitoringClient returns nil, which circuit treats as "not configured", when
 // no URL is set.
-func zabbixMetrics(c config.Zabbix) (circuit.Metrics, error) {
+func monitoringClient(c config.Zabbix) (*zabbix.Client, error) {
 	if c.URL == "" {
 		return nil, nil //nolint:nilnil // no Zabbix is a supported configuration
 	}
-	client, err := zabbix.New(c.URL, zabbix.WithAPIToken(c.Token))
+	client, err := zabbix.New(c.URL, zabbix.Version(c.Version), zabbix.WithAPIToken(c.Token))
 	if err != nil {
 		return nil, fmt.Errorf("app: zabbix client: %w", err)
 	}
-	return client.Metrics(), nil
+	return client, nil
 }
 
 func deviceAccess(c config.Device) access.Config {
@@ -174,6 +174,7 @@ func (n *Module) RegisterRoutes(r gin.IRouter) {
 	r.POST("/firemon/drafts/:id/deployments", guard.Require(firemon.PermDesign), guard.Require(deploy.PermCreate), n.prepareFiremonChange)
 	r.GET("/devices/:id/capabilities", guard.Require(device.PermQuery), n.capabilities)
 	r.POST("/configurations/compare", guard.Require(device.PermQuery), compareConfigurations)
+	n.assurance.RegisterRoutes(r, guard)
 	n.deviceHandler.Register(r, guard)
 	n.accessHandler.Register(r, guard)
 	n.circuitHandler.Register(r, guard)
@@ -193,6 +194,7 @@ func (n *Module) Shutdown(ctx context.Context) error { return n.diagnostics.Shut
 
 // RegisterTasks installs worker handlers and recovers interrupted device syncs.
 func (n *Module) RegisterTasks(ctx context.Context, mux *asynq.ServeMux) error {
+	n.assurance.Register(mux)
 	n.syncer.Register(mux)
 	n.sweeper.Register(mux)
 	n.deployer.Register(mux)
@@ -204,7 +206,7 @@ func (n *Module) RegisterTasks(ctx context.Context, mux *asynq.ServeMux) error {
 
 // Schedule lists the fixed housekeeping schedule other domains need.
 func (n *Module) Schedule() []*asynq.PeriodicTaskConfig {
-	out := []*asynq.PeriodicTaskConfig{n.syncer.Schedule(), n.sweeper.Schedule(), n.deployer.Schedule()}
+	out := []*asynq.PeriodicTaskConfig{n.assurance.Schedule(), n.syncer.Schedule(), n.sweeper.Schedule(), n.deployer.Schedule()}
 	out = append(out, n.wireless.Schedule()...)
 	out = append(out, n.fabric.Schedule()...)
 	return append(out, n.firemon.Schedule()...)
@@ -222,5 +224,24 @@ func Permissions() []authz.Permission {
 	catalog = append(catalog, fabric.Permissions()...)
 	catalog = append(catalog, firemon.Permissions()...)
 	catalog = append(catalog, authz.Resource(device.PermNetwork, "network:run", "运行记录", 10, authz.ActionList)...)
+	catalog = append(catalog, assurance.Permissions()...)
 	return catalog
+}
+
+func (n *Module) setupFabric(cfg config.Config, tasks *asynq.Client, inspector *asynq.Inspector, devices *device.Service, leases *access.Leases, source *device.Netdisco, monitoring *zabbix.Client, log *slog.Logger) *fabric.Service {
+	fc := cfg.Fabric
+	fabrics := fabric.NewService(n.db, tasks, inspector, devices, n.connections, fabric.Config{
+		ChangesEnabled: fc.ChangesEnabled, CollectParallel: fc.CollectParallel,
+		DeviceTimeout: fc.DeviceTimeout, MaxChangeTargets: fc.MaxChangeTargets,
+	})
+	n.assurance = assurance.New(n.db, source, monitoring, assurance.Config{
+		MaxAge: fc.MaxEvidenceAge, Interval: fc.ReviewInterval, Timeout: fc.ReviewTimeout, Rules: cfg.Zabbix.Rules,
+		DiscoveryKey:  strings.Join([]string{cfg.Netdisco.URL, cfg.Netdisco.Tenant, cfg.Netdisco.TimeZone}, "|"),
+		MonitoringKey: cfg.Zabbix.URL + "|" + cfg.Zabbix.Version,
+	})
+	n.assurance.Configure(tasks, fabrics.Locate, n.guard.Allowed)
+	fabrics.SetAssurance(n.assurance, n.guard.Allowed)
+	n.fabric = fabric.NewRunner(fabrics, leases, fabric.ConnectorDialer(), log)
+	n.fabricHandler = fabric.NewHandler(fabrics)
+	return fabrics
 }
