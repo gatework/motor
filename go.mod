@@ -4,14 +4,13 @@ go 1.27.5
 
 require (
 	github.com/casbin/casbin/v3 v3.11.0
-	github.com/gatework/expect v0.7.0
-	github.com/gatework/fabric v0.22.0
-	github.com/gatework/firemon v0.25.0
+	github.com/gatework/fabric v0.24.0
+	github.com/gatework/firemon v0.26.0
 	github.com/gatework/go-netdisco v0.1.2
 	github.com/gatework/go-zabbix v0.5.0
-	github.com/gatework/net-connector v0.21.0
-	github.com/gatework/netops v0.26.0
-	github.com/gatework/wireless v0.17.0
+	github.com/gatework/net-connector v0.26.0
+	github.com/gatework/netops v1.1.0
+	github.com/gatework/wireless v0.19.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-redis/redis_rate/v10 v10.0.1
@@ -43,7 +42,6 @@ require (
 	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.15.5 // indirect
 	github.com/bytedance/sonic/loader v0.5.3 // indirect
-	github.com/caarlos0/env/v11 v11.4.2 // indirect
 	github.com/casbin/govaluate v1.10.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/x/ansi v0.12.0 // indirect
@@ -53,6 +51,8 @@ require (
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
+	github.com/gatework/expect v0.10.1 // indirect
+	github.com/gatework/netparse v0.1.0 // indirect
 	github.com/gin-contrib/sse v1.2.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect

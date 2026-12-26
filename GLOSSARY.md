@@ -106,10 +106,11 @@ only distinct results. An assessment is complete when every required check
 ran with usable evidence from all relevant members.
 
 **Fabric change**:
-An increment (`svi_gateway_add`, `vlan_vni_add`, `svi_acl`) copied from a
-standard leaf to target leaves, each target bound to an immutable Fabric
-execution plan. Executed like a deployment: write intent, receipts, uncertain
-outcome quarantines the device; the first target that fails stops the rest.
+An additive repair derived from a standard leaf for one or more target leaves.
+The supported kinds are `svi_gateway_add` and `vlan_vni_add`. Each target has
+its own immutable review document. Motor records write intent and command
+receipts, quarantines a device on an uncertain outcome and stops at the first
+unsuccessful target. The API reports `svi_acl` as unavailable.
 _Avoid_: delivery, work order
 
 ## Firemon

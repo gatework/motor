@@ -12,8 +12,8 @@ import (
 
 	sdk "github.com/gatework/fabric"
 	fabricdevice "github.com/gatework/fabric/device"
-	fabricplan "github.com/gatework/fabric/plan"
-	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/fabric/observation"
+	"github.com/gatework/fabric/review"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/evidence"
 
@@ -23,10 +23,11 @@ import (
 // parsed returns the configuration after the JSON round trip used by storage.
 func parsed(t *testing.T, text string) *fabricdevice.Config {
 	t.Helper()
-	cfg, err := nxos.ParseConfig(t.Context(), text)
-	if err != nil {
-		t.Fatal(err)
+	var sw fabricdevice.Switch
+	if err := observation.Record(t.Context(), &sw, fabricdevice.DimConfig, text); err != nil || !sw.Configured() {
+		t.Fatalf("parse observation: %v", err)
 	}
+	cfg := sw.Config
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +99,16 @@ func TestParseEndpoint(t *testing.T) {
 	}
 }
 
+func testLeaf(cfg *fabricdevice.Config) *fabricdevice.Switch {
+	id := fabricdevice.Identity{Name: cfg.Hostname, Role: sdk.RoleLeaf, Mgmt: netip.MustParseAddr("10.0.0.7")}
+	sw := &fabricdevice.Switch{Config: cfg, Identity: id}
+	if cfg.Hostname == "LEAF-A" {
+		sw.Mgmt = netip.MustParseAddr("10.0.0.1")
+	}
+	sw.Coverage = sw.Coverage.With(fabricdevice.DimConfig, evidence.StatusComplete)
+	return sw
+}
+
 func TestTargetChange(t *testing.T) {
 	t.Parallel()
 	src := parsed(t, LeafConfig("LEAF-A", "10.10.0.1/24", true))
@@ -120,15 +131,18 @@ func TestTargetChange(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			values, err := deriveSource(src, sdk.VNI(tt.spec.VNI))
+			values, err := review.NewSource(testLeaf(src), sdk.VNI(tt.spec.VNI))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cfg := parsed(t, tt.target)
-			target := targetChange(cfg, tt.spec, values)
-			got := target.group
+			target, err := review.PlanIncrement(t.Context(), review.Increment{Source: values, Kind: review.Kind(tt.spec.Kind), Target: testLeaf(cfg), Device: planDevice(device.Device{ID: 7, IP: "10.0.0.7", Name: "LEAF-B"}, platformNXOS), Created: time.Now()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(target.Status)
 			if got == groupBlocked {
-				got = target.reason
+				got = target.Reason
 			}
 			if got != tt.want {
 				t.Fatalf("classification = %q, want %q", got, tt.want)
@@ -140,9 +154,16 @@ func TestTargetChange(t *testing.T) {
 func TestBindPlan_BindsFingerprint(t *testing.T) {
 	t.Parallel()
 	before := parsed(t, LeafConfig("LEAF-B", "", true))
-	spec := ChangeSpec{Kind: kindSVIGateway, VNI: 10010}
-	target := targetChange(before, spec, source{vrf: "tenant", address: netip.MustParsePrefix("10.10.0.1/24")})
-	p, err := bindPlan(device.Device{ID: 7, IP: "10.0.0.7", Name: "LEAF-B"}, platformNXOS, int(target.vlan), before, target.ops, time.Now())
+	src, err := review.NewSource(testLeaf(parsed(t, LeafConfig("LEAF-A", "10.10.0.1/24", true))), 10010)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := device.Device{ID: 7, IP: "10.0.0.7", Name: "LEAF-B"}
+	target, err := review.PlanIncrement(t.Context(), review.Increment{Source: src, Kind: review.AddGateway, Target: testLeaf(before), Device: planDevice(d, platformNXOS), Created: time.Now()})
+	if err != nil || target.Status != review.Ready {
+		t.Fatalf("preview %v %v", target, err)
+	}
+	p, err := bindPlan(d, platformNXOS, int(target.VLAN), target.Plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,24 +171,20 @@ func TestBindPlan_BindsFingerprint(t *testing.T) {
 	if diff := cmp.Diff(want, p.commands); diff != "" {
 		t.Fatalf("commands (-want +got):\n%s", diff)
 	}
-	plan, err := decodePlan(ChangeTarget{Plan: string(p.plan), PlanSHA256: p.planSHA256, ExpectedFingerprint: p.fingerprint, Commands: p.commands, Rollback: p.rollback})
+	plan, err := decodePlan(ChangeTarget{DeviceID: d.ID, DeviceName: d.Name, DeviceIP: d.IP, Profile: platformNXOS, Plan: string(p.plan), PlanSHA256: p.planSHA256, ExpectedFingerprint: p.fingerprint, Commands: p.commands, Rollback: p.rollback})
 	if err != nil {
 		t.Fatal(err)
 	}
 	live := parsed(t, LeafConfig("LEAF-B", "", true))
-	if ready, err := plan.Precheck(live); err != nil || ready != change.Ready {
-		t.Fatalf("Precheck(unchanged live configuration) = %v, %v", ready, err)
+	if err := review.Precheck(t.Context(), plan, live); err != nil {
+		t.Fatalf("Precheck(unchanged live configuration) = %v", err)
 	}
 	drifted := parsed(t, LeafConfig("LEAF-B2", "", true))
-	if _, err := plan.Precheck(drifted); !errors.Is(err, change.ErrDrifted) {
+	if err := review.Precheck(t.Context(), plan, drifted); !errors.Is(err, change.ErrDrifted) {
 		t.Fatalf("Precheck(drifted) = %v", err)
 	}
-	expected, err := simulatedPlan(plan, live)
-	if err != nil {
-		t.Fatal(err)
-	}
 	after := parsed(t, LeafConfig("LEAF-B", "10.10.0.1/24", true))
-	if err := fabricplan.Untouched(expected, after, nil); err != nil {
+	if err := review.Verify(t.Context(), plan, live, after); err != nil {
 		t.Fatalf("verify applied configuration = %v", err)
 	}
 }

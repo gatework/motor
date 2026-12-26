@@ -26,7 +26,7 @@ func TestChange_StopsWhenVerifiedOutcomeCannotBeRecorded(t *testing.T) {
 			f := setup(t, true)
 			ctx := t.Context()
 			first, next := f.leaf["SZX9-LEF02"], f.leaf["SZX9-LEF03"]
-			f.net.configs[next.IP] = fabric.LeafConfig("LEAF-3", "", true)
+			f.net.configs[next.IP] = fabric.LeafConfig("SZX9-LEF03", "", true)
 			f.collect(t, "ad1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
 			ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
 				ChangeSpec: f.gatewaySpec(first.Name, next.Name), RequestKey: "ad1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a02",

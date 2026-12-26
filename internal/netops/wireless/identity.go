@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/facts"
@@ -45,7 +46,7 @@ func parsedSerial(probe facts.Probe, outputs []string) string {
 }
 
 func (p ActionPlan) verifyController(ctx context.Context, read ReadCommand) error {
-	probe, ok := facts.Lookup(h3c.Platform)
+	probe, ok := profiles.Facts(h3c.Platform)
 	if !ok || p.serialDigest == "" {
 		return ErrActionStale
 	}

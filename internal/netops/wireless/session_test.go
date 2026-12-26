@@ -12,7 +12,7 @@ import (
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
-	"github.com/gatework/netops/neighbor"
+	"github.com/gatework/net-connector/profiles"
 	sdk "github.com/gatework/wireless"
 	"github.com/gatework/wireless/vendors/h3c"
 )
@@ -21,7 +21,7 @@ import (
 // exact prompt checks, LLDP receipt and return to the original controller.
 func TestAPDialogue(t *testing.T) {
 	t.Parallel()
-	probe, ok := neighbor.Lookup(h3c.Platform)
+	probe, ok := profiles.Neighbor(h3c.Platform)
 	if !ok {
 		t.Fatal("H3C AP neighbor probe is missing")
 	}

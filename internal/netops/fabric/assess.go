@@ -12,9 +12,8 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/gatework/fabric/check"
 	fabricdevice "github.com/gatework/fabric/device"
-	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/fabric/observation"
 	"github.com/gatework/netops/assess"
 
 	"github.com/gatework/motor/internal/netops/device"
@@ -139,11 +138,7 @@ func (s *Service) assessFabric(ctx context.Context, fabricID int64, collectionID
 		return err
 	}
 	devices, byHost := m.typed(s)
-	assessor, err := check.NewAssessor(assess.Policy{}, nxos.Profile{})
-	if err != nil {
-		return fmt.Errorf("fabric: assessor: %w", err)
-	}
-	report, err := assessor.Run(ctx, []*check.Fabric{{Name: m.fabric.Code, Switches: devices}})
+	report, err := observation.Assess(ctx, m.fabric.Code, devices)
 	if err != nil {
 		return fmt.Errorf("fabric: assess %d: %w", fabricID, err)
 	}
@@ -234,7 +229,7 @@ func (s *Service) loadModel(ctx context.Context, fabricID int64, dims ...string)
 // summarizeReport flattens a Fabric SDK report into an assessment and its
 // findings. Fabric-scoped findings are attributed to a device when their
 // subject names a member host.
-func summarizeReport(r check.Report, byHost map[string]int64) (Assessment, []Finding, error) {
+func summarizeReport(r observation.Report, byHost map[string]int64) (Assessment, []Finding, error) {
 	a := Assessment{Complete: !r.Incomplete(), Counts: map[string]int{}}
 	var findings []Finding
 	skipped := map[string]skippedRule{}

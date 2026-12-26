@@ -6,7 +6,7 @@ import (
 
 	"github.com/lib/pq"
 
-	"github.com/gatework/fabric/capacity"
+	"github.com/gatework/fabric/observation"
 )
 
 // Fabric is a VXLAN/EVPN fabric, normally one per site.
@@ -170,16 +170,16 @@ const (
 
 // CollectionTarget is one device of a collection.
 type CollectionTarget struct {
-	Capacity     []capacity.Usage `json:"capacity" gorm:"serializer:json;type:jsonb"`
-	ID           int64            `json:"id"`
-	CollectionID int64            `json:"-"`
-	DeviceID     int64            `json:"deviceId"`
-	DeviceIP     string           `json:"deviceIp"`
-	DeviceName   string           `json:"deviceName"`
-	Status       TargetStatus     `json:"status"`
-	ErrorCode    string           `json:"errorCode"`
-	StartedAt    *time.Time       `json:"startedAt"`
-	FinishedAt   *time.Time       `json:"finishedAt"`
+	Capacity     []observation.Usage `json:"capacity" gorm:"serializer:json;type:jsonb"`
+	ID           int64               `json:"id"`
+	CollectionID int64               `json:"-"`
+	DeviceID     int64               `json:"deviceId"`
+	DeviceIP     string              `json:"deviceIp"`
+	DeviceName   string              `json:"deviceName"`
+	Status       TargetStatus        `json:"status"`
+	ErrorCode    string              `json:"errorCode"`
+	StartedAt    *time.Time          `json:"startedAt"`
+	FinishedAt   *time.Time          `json:"finishedAt"`
 }
 
 // TableName implements gorm's tabler.
