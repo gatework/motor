@@ -93,6 +93,8 @@ rules become permission keys; GET-for-write disappears.
 
 Prefix `firemon`. Keys `network:firemon:{list,query,import,edit,design,collect,onboard}`. Online collection and backup imports share the registered device instance and its current snapshot. Convergence and migration use a pinned complete snapshot and produce review artifacts.
 
+The live PAN-OS adapter refuses generic commits with `candidate_isolation` before sending changes. A shared candidate requires ownership of both device locks and a fresh baseline check under those locks. Motor does not yet provide those guarantees. The simulated deployment test covers the worker and its receipts only.
+
 | Area | New | Status |
 |---|---|---|
 | Inventory | `firemon/options`, `firemon/domains` (+POST, PUT/DELETE `:id?version=`), `firemon/instances` (+POST, `:id`, PUT/DELETE), `instances/:id/{settings,coverage}` | done |
@@ -113,7 +115,11 @@ Prefix `firemon`. Keys `network:firemon:{list,query,import,edit,design,collect,o
 
 Prefix `fabrics`. Keys `network:fabric:{list,query,edit,collect,preview,approve,execute}`. Change execution is off unless `fabric.changes_enabled`. A second operator approves the draft and its execution window. The API and worker both check the window before starting work.
 
-Fabric v0.3.0 uses typed observations and plans. Run a new collection and generate a new preview before executing plans made with the previous SDK. The available increments are VLAN/VNI mapping and SVI gateway addition. SVI ACL binding returns `acl_verification_unsupported` because the SDK cannot compare the referenced ACL rules and dependencies.
+Motor uses the Fabric SDK's `observation` package for evidence and `review` for offline planning and verification. The two supported changes are adding a missing VLAN/VNI mapping and adding an address to an existing anycast SVI. Each requires a standard leaf and a target leaf in the same fabric. Inventory names must match the observed hostnames. Management addresses must be distinct and match the configuration when present. The SDK cannot compare ACL rules and their dependencies, so `svi_acl` remains unavailable with reason `acl_verification_unsupported`.
+
+Each target stores a format 2 review document and a digest over its exact bytes. Motor checks all targets at approval, at enqueueing and before the worker opens its first session. It also checks the live configuration before writing each target and verifies the entire modeled readback. Motor owns device leases, execution, receipts and quarantine.
+
+After upgrading, collect fresh evidence and create a new preview with a new request key for any plan in the previous format. Previous documents remain readable in change history. They cannot be approved or executed. An incompatible document in a queued batch stops the entire batch before any device write.
 
 | Area | New | Status |
 |---|---|---|

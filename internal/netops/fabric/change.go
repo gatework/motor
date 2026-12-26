@@ -12,6 +12,8 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
+	sdk "github.com/gatework/fabric"
+	"github.com/gatework/fabric/review"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
 	"github.com/gatework/motor/internal/platform/task"
@@ -202,16 +204,33 @@ func (s *Service) ExecuteChange(ctx context.Context, actor, id, version int64) e
 // verifyDraftPlans rejects stale previews while retaining their history.
 func verifyDraftPlans(db *gorm.DB, ch Change) error {
 	var targets []ChangeTarget
-	if err := db.Where("change_id = ?", ch.ID).Find(&targets).Error; err != nil {
+	if err := db.Where("change_id = ?", ch.ID).Order("position").Find(&targets).Error; err != nil {
 		return fmt.Errorf("fabric: load plans for change %d: %w", ch.ID, err)
 	}
-	if len(targets) == 0 || len(targets) != ch.TargetCount {
+	return verifyStoredPlans(ch, targets)
+}
+
+func verifyStoredPlans(ch Change, targets []ChangeTarget) error {
+	if len(targets) == 0 || len(targets) != ch.TargetCount || ch.SourceDeviceID == nil || *ch.SourceDeviceID <= 0 || ch.Direction != "" {
 		return errPlanUnavailable
 	}
-	for _, target := range targets {
-		if _, err := decodePlan(target); err != nil {
+	spec := ChangeSpec{Kind: ch.Kind, VNI: ch.VNI, SourceDeviceID: *ch.SourceDeviceID}
+	seen := map[int64]bool{}
+	for i, tg := range targets {
+		if tg.ChangeID != ch.ID || tg.Position != i+1 || tg.Status != ChangeTargetPending || tg.Attempted || seen[tg.DeviceID] ||
+			tg.VLAN < 1 || tg.VLAN > int(sdk.MaxVLAN) || ch.VNI < 1 || ch.VNI > int(sdk.MaxVNI) {
 			return errPlanUnavailable
 		}
+		p, err := decodePlan(tg)
+		if err != nil || !p.Matches(strconv.FormatInt(spec.SourceDeviceID, 10), review.Kind(ch.Kind), sdk.VNI(ch.VNI), sdk.VLAN(tg.VLAN)) {
+			return errPlanUnavailable
+		}
+		spec.TargetDeviceIDs = append(spec.TargetDeviceIDs, tg.DeviceID)
+		seen[tg.DeviceID] = true
+	}
+	hash, err := specHash(ch.FabricID, spec)
+	if err != nil || hash != ch.PayloadHash {
+		return errPlanUnavailable
 	}
 	return nil
 }

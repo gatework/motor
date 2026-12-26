@@ -25,7 +25,7 @@ var errPlanUnavailable = apperr.New(apperr.KindConflict, "fabric.plan_unavailabl
 var errWindow = apperr.New(apperr.KindConflict, "fabric.approval_required", "变更需要独立审批，并在批准的窗口内开始执行")
 
 func (ch Change) approvedAt(at time.Time) bool {
-	return ch.ApprovedBy != nil && ch.WindowStart != nil && ch.WindowEnd != nil &&
+	return ch.ApprovedBy != nil && *ch.ApprovedBy > 0 && *ch.ApprovedBy != ch.CreatedBy && ch.WindowStart != nil && ch.WindowEnd != nil &&
 		!at.Before(*ch.WindowStart) && at.Before(*ch.WindowEnd)
 }
 

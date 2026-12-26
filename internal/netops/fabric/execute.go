@@ -14,13 +14,14 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
+	sdk "github.com/gatework/fabric"
 	fabricdevice "github.com/gatework/fabric/device"
-	fabricplan "github.com/gatework/fabric/plan"
-	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/fabric/review"
 	"github.com/gatework/netops/change"
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/netops/access"
+	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
 )
 
@@ -69,6 +70,14 @@ func (r *Runner) change(ctx context.Context, t *asynq.Task) error {
 	}
 	if !ch.approvedAt(now) {
 		return r.closeChange(ctx, ch.ID, "approval_window_closed")
+	}
+	// A queued batch may predate a plan-format upgrade. Reject it before
+	// the first session if even one later target would fail validation.
+	if err := verifyDraftPlans(r.svc.db.WithContext(ctx), ch); err != nil {
+		if errors.Is(err, errPlanUnavailable) {
+			return r.closeChange(ctx, ch.ID, "plan_invalid")
+		}
+		return errors.Join(err, r.closeChange(ctx, ch.ID, "plan_read_failed"))
 	}
 	attempted, runErr := r.runTargets(ctx, ch.ID)
 	closeErr := r.closeChange(ctx, ch.ID, "stopped")
@@ -130,12 +139,8 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) (outcome, string) {
 	if err != nil {
 		return outcome{status: ChangeTargetFailed, code: "device_not_ready"}, ""
 	}
-	if resolved.Device.IP != tg.DeviceIP || resolved.Profile != tg.Profile {
+	if roleOf(resolved.Device) != sdk.RoleLeaf || !sameTarget(plan, resolved.Device, resolved.Profile) {
 		return outcome{status: ChangeTargetFailed, code: "device_changed"}, ""
-	}
-	bound := planDevice(resolved.Device, resolved.Profile)
-	if target := plan.Target(); target.ID != bound.ID || target.Mgmt != bound.Mgmt || target.Platform != bound.Platform {
-		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, ""
 	}
 	holder := changeTargetHolder(tg.ID)
 	if err := r.leases.Acquire(ctx, tg.DeviceID, holder, r.svc.cfg.DeviceTimeout+5*time.Minute); err != nil {
@@ -152,7 +157,7 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) (outcome, string) {
 
 // write opens the session and runs the steps of one target. A session
 // that fails after the write intent, at the latest on close, is uncertain.
-func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, plan *change.Plan[*fabricdevice.Config]) outcome {
+func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, plan *review.Plan) outcome {
 	o := outcome{status: ChangeTargetFailed, code: "connection_failed"}
 	intent := false
 	err := r.dial(ctx, t, func(ctx context.Context, c Conversation) error {
@@ -168,17 +173,15 @@ func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, pl
 // steps checks the live configuration against the plan, records the write
 // intent, writes and verifies by readback. It reports whether the intent
 // was recorded.
-func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, plan *change.Plan[*fabricdevice.Config]) (outcome, bool) {
+func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, plan *review.Plan) (outcome, bool) {
 	before, err := readConfiguration(ctx, c)
 	if err != nil {
 		return outcome{status: ChangeTargetFailed, code: "configuration_unreadable"}, false
 	}
-	ready, err := plan.Precheck(before)
-	if err != nil || ready != change.Ready {
-		return outcome{status: ChangeTargetFailed, code: "configuration_drift"}, false
-	}
-	expected, err := simulatedPlan(plan, before)
-	if err != nil {
+	if err := review.Precheck(ctx, plan, before); err != nil {
+		if errors.Is(err, change.ErrDrifted) {
+			return outcome{status: ChangeTargetFailed, code: "configuration_drift"}, false
+		}
 		return outcome{status: ChangeTargetFailed, code: "plan_invalid"}, false
 	}
 	db := r.svc.db.WithContext(ctx)
@@ -199,15 +202,15 @@ func (r *Runner) steps(ctx context.Context, c Conversation, tg ChangeTarget, pla
 	if err != nil {
 		return outcome{status: ChangeTargetUncertain, code: "readback_failed"}, true
 	}
-	if fabricplan.Untouched(expected, after, nil) != nil {
+	if review.Verify(ctx, plan, before, after) != nil {
 		return outcome{status: ChangeTargetUncertain, code: "verification_failed"}, true
 	}
 	return outcome{status: ChangeTargetSucceeded, verified: true}, true
 }
 
 // send writes the plan's commands and stores the receipts.
-func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan *change.Plan[*fabricdevice.Config]) outcome {
-	script, err := access.ParseScript(strings.Join(commandTexts(plan.Commands()), "\n"))
+func (r *Runner) send(ctx context.Context, c Conversation, tg ChangeTarget, plan *review.Plan) outcome {
+	script, err := access.ParseScript(strings.Join(commandTexts(plan.Script().Commands), "\n"))
 	if err != nil {
 		return outcome{status: ChangeTargetUncertain, code: "script_invalid"}
 	}
@@ -302,8 +305,12 @@ func (r *Runner) closeChange(ctx context.Context, id int64, code string) error {
 	defer cancel()
 	now := r.svc.now()
 	return r.svc.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		status := ChangeTargetCancelled
+		if code == "plan_invalid" {
+			status = ChangeTargetFailed
+		}
 		if err := tx.Model(&ChangeTarget{}).Where("change_id = ? AND status = ?", id, ChangeTargetPending).
-			Updates(map[string]any{"status": ChangeTargetCancelled, "error_code": code, "finished_at": now}).Error; err != nil {
+			Updates(map[string]any{"status": status, "error_code": code, "finished_at": now}).Error; err != nil {
 			return fmt.Errorf("fabric: stop change targets %d: %w", id, err)
 		}
 		return settleChange(tx, id, now)
@@ -363,46 +370,17 @@ func (r *Runner) recoverChanges(ctx context.Context) error {
 }
 
 // decodePlan verifies both the stored plan checksum and the SDK envelope.
-func decodePlan(tg ChangeTarget) (*change.Plan[*fabricdevice.Config], error) {
-	body := []byte(tg.Plan)
-	if tg.PlanSHA256 != string(evidence.DigestOf(body)) {
-		return nil, change.ErrInvalid
-	}
-	codec, err := fabricplan.Codec(nxos.Renderer{})
+func decodePlan(tg ChangeTarget) (*review.Plan, error) {
+	p, err := review.Decode([]byte(tg.Plan), evidence.Digest(tg.PlanSHA256))
 	if err != nil {
 		return nil, err
 	}
-	p, err := codec.Decode(body)
-	if err != nil {
-		return nil, err
-	}
-	if p.Inverted() || string(p.Baseline()) != tg.ExpectedFingerprint ||
-		!slices.Equal(commandTexts(p.Commands()), tg.Commands) || !slices.Equal(commandTexts(p.Script().Rollback), tg.Rollback) {
+	d := device.Device{ID: tg.DeviceID, Name: tg.DeviceName, IP: tg.DeviceIP}
+	if !sameTarget(p, d, tg.Profile) || string(p.Baseline()) != tg.ExpectedFingerprint ||
+		!slices.Equal(commandTexts(p.Script().Commands), tg.Commands) || !slices.Equal(commandTexts(p.Script().Rollback), tg.Rollback) {
 		return nil, change.ErrInvalid
 	}
 	return p, nil
-}
-
-// simulatedPlan proves the stored script still renders the typed operations,
-// and compares readback against the entire simulated configuration.
-func simulatedPlan(p *change.Plan[*fabricdevice.Config], before *fabricdevice.Config) (*fabricdevice.Config, error) {
-	cs, ok := fabricplan.ChangesetOf(p)
-	if !ok {
-		return nil, change.ErrInvalid
-	}
-	rendered, err := cs.Render(before)
-	if err != nil {
-		return nil, err
-	}
-	approved := p.Script()
-	if !slices.Equal(rendered.Commands, approved.Commands) || !slices.Equal(rendered.Rollback, approved.Rollback) {
-		return nil, change.ErrInvalid
-	}
-	ops := cs.Ops()
-	if err := fabricplan.Safe(before, ops); err != nil {
-		return nil, err
-	}
-	return fabricplan.Simulate(before, ops)
 }
 
 // readConfiguration obtains current typed NX-OS configuration evidence.

@@ -5,7 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/gatework/netops/config"
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/ops"
 
 	"github.com/gatework/motor/internal/platform/apperr"
@@ -26,9 +26,9 @@ func compareConfigurations(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	dialect := config.Cisco()
+	dialect := profiles.Cisco()
 	if in.Dialect == "comware" {
-		dialect = config.Comware()
+		dialect = profiles.Comware()
 	}
 	result, err := ops.Compare(c.Request.Context(), *in.Before, *in.After, "before", "after", dialect)
 	if err != nil {

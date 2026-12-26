@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/gatework/expect/record"
 	"github.com/gatework/net-connector/connector"
 	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/terminal"
@@ -35,10 +32,9 @@ type ConnectionConfig struct {
 	MaxOutputBytes               int
 }
 
-// Session owns one logged-in connector session and its write counter.
+// Session owns one logged-in connector session.
 type Session struct {
 	*connector.Session
-	counter *writeProgress
 }
 
 // Open connects a session to target. The caller closes it.
@@ -81,12 +77,10 @@ func open(ctx context.Context, t Target, tr transport.Dialer, registry *driver.R
 		return nil, err
 	}
 	cred := t.Config.Credentials
-	var written writeProgress
+	// Leave Recorder nil. Motor keeps only bounded task receipts.
 	d, err := connector.NewDialer(connector.Options{Registry: registry,
 		Credentials: credential.Static{Username: cred.Username, Password: secret.New(cred.Password), EnablePassword: secret.New(cred.EnablePassword)},
-		Transport:   countingDialer{tr, &written}, Port: t.Config.Port, Timeout: t.Config.CommandTimeout, MaxOutput: t.Config.MaxOutputBytes,
-		// Motor keeps bounded task receipts. Raw terminal transcripts can contain secrets.
-		Recorder: record.Disabled(),
+		Transport:   tr, Port: t.Config.Port, Timeout: t.Config.CommandTimeout, MaxOutput: t.Config.MaxOutputBytes,
 	})
 	if err != nil {
 		return nil, err
@@ -100,39 +94,7 @@ func open(ctx context.Context, t Target, tr transport.Dialer, registry *driver.R
 	if err != nil {
 		return nil, err
 	}
-	return &Session{s, &written}, nil
-}
-
-type writeProgress struct {
-	bytes  atomic.Int64
-	errors atomic.Int64
-}
-
-type countingDialer struct {
-	transport.Dialer
-	count *writeProgress
-}
-
-func (d countingDialer) Dial(ctx context.Context, t transport.Target, a transport.Auth, w transport.Window) (io.ReadWriteCloser, error) {
-	s, err := d.Dialer.Dial(ctx, t, a, w)
-	if err != nil {
-		return nil, err
-	}
-	return countingStream{s, d.count}, nil
-}
-
-type countingStream struct {
-	io.ReadWriteCloser
-	count *writeProgress
-}
-
-func (s countingStream) Write(b []byte) (int, error) {
-	n, err := s.ReadWriteCloser.Write(b)
-	s.count.bytes.Add(int64(n))
-	if err != nil {
-		s.count.errors.Add(1)
-	}
-	return n, err
+	return &Session{s}, nil
 }
 
 // Script is an ordered set of validated, single-line device commands.
@@ -199,6 +161,9 @@ func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, err
 	if !s.State().Writable {
 		return res, failure.New(failure.CodeUnsupported, "access: device refuses writes")
 	}
+	if len(script) == 0 {
+		return res, nil
+	}
 	// Check every command before sending the first line. A raw script
 	// cannot establish or attest ownership of a candidate configuration.
 	_, candidate := driver.As[driver.Committer](s.Driver())
@@ -210,28 +175,32 @@ func (s *Session) ExecuteScript(ctx context.Context, script Script) (Result, err
 			return res, err
 		}
 	}
-	for _, cmd := range script {
-		before := s.counter.bytes.Load()
-		errorsBefore := s.counter.errors.Load()
-		resp, err := s.Run(ctx, cmd)
-		text, out := cmd.Text, resp.Raw
-		if cmd.Sensitive {
-			text = "[redacted]"
-			out = "[redacted]"
-		}
-		res.Attempts = append(res.Attempts, Attempt{Command: text, Output: out, Written: int(s.counter.bytes.Load() - before), WriteUnconfirmed: s.counter.errors.Load() != errorsBefore, Complete: err == nil && resp.Prompt != ""})
-		if err != nil {
-			return res, err
-		}
-		if !resp.OK() {
-			return res, failure.New(failure.CodeRejected, "access: command rejected").Because(string(resp.Reason()))
-		}
-		if resp.Prompt == "" {
-			return res, failure.New(failure.CodeIncomplete, "access: missing prompt")
-		}
-		res.Accepted++
+	batch := terminal.Script{Name: "motor", Steps: make([]terminal.ScriptStep, len(script))}
+	for i, cmd := range script {
+		batch.Steps[i] = terminal.ScriptStep{Send: cmd.Text, Sensitive: cmd.Sensitive, Mode: cmd.Mode, Allow: cmd.Allow,
+			Timeout: cmd.Timeout, Idle: cmd.Idle, Rules: cmd.Rules, Fail: cmd.Fail}
 	}
-	return res, nil
+	report, err := s.RunScript(ctx, batch)
+	for i, step := range report.Steps {
+		resp := step.Response
+		if resp.Command == "" {
+			continue
+		}
+		text, out := resp.Command, resp.Raw
+		if batch.Steps[i].Sensitive {
+			text, out = "[redacted]", "[redacted]"
+		}
+		complete := resp.Verdict != terminal.Unanswered && resp.Prompt != ""
+		res.Attempts = append(res.Attempts, Attempt{Command: text, Output: out, Written: resp.Written,
+			WriteUnconfirmed: resp.Verdict == terminal.Unanswered, Complete: complete})
+		if step.OK() && complete {
+			res.Accepted++
+		}
+	}
+	if err == nil && res.Accepted != len(script) {
+		err = failure.New(failure.CodeIncomplete, "access: missing prompt")
+	}
+	return res, err
 }
 
 // ReadResponse returns the accepted exchange with its observed closing prompt.

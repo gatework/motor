@@ -9,7 +9,6 @@ import (
 	"time"
 
 	fabricdevice "github.com/gatework/fabric/device"
-	fabricplan "github.com/gatework/fabric/plan"
 	"github.com/gatework/netops/evidence"
 
 	"github.com/gatework/motor/internal/netops/device"
@@ -196,7 +195,7 @@ func configuration(o Observation, f Fabric, now time.Time) (*fabricdevice.Config
 	var so storedObservation
 	var cfg *fabricdevice.Config
 	if err := json.Unmarshal(o.Data, &so); err != nil || json.Unmarshal(so.Facts, &cfg) != nil ||
-		cfg == nil || !fabricplan.Fingerprint(cfg).Valid() {
+		cfg == nil || !evidence.Digest(cfg.Fingerprint).Valid() {
 		return nil, errNoConfiguration
 	}
 	return cfg, nil

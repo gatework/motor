@@ -14,14 +14,14 @@
 // older than twice its interval. Every collection ends with an assessment
 // through Fabric SDK rules, stored as history only when its result changes.
 //
-// Changes: an operator picks a standard leaf, a Fabric increment kind
-// (svi_gateway_add, vlan_vni_add, svi_acl) and a VNI; the service derives
-// the exact change for each target leaf from collected evidence and binds
-// it into an immutable NetOps change envelope. Executing (only when
-// Config.ChangesEnabled) runs one fabric:change task: fabric lock, then per
-// target in order a device lease, a live configuration read checked against
-// the plan, the durable write intent, the write, receipts and a readback
-// that must prove the change and nothing else. Any failure after the write
-// intent is uncertain and quarantines the device; the first target that
-// does not succeed stops the rest. Nothing is replayed.
+// An operator selects a standard leaf, a VNI and a missing gateway or VLAN
+// mapping. The SDK's review package builds an immutable repair document for
+// each target. Motor checks the whole batch before approval, enqueueing and
+// the first device session. ACL repairs remain unavailable.
+//
+// With changes enabled, the worker holds the fabric lock and leases each
+// device in turn. It checks the live configuration, records the write intent,
+// executes the reviewed script, records receipts and verifies the readback.
+// Any unsuccessful target stops the batch. An uncertain outcome quarantines
+// the device. The worker never replays a write.
 package fabric

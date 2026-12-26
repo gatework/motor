@@ -5,7 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+- Use the shared connector for script execution and refresh wireless identity checks. Preserve the independent approval boundary in Motor.
+
 ### Changed
+
+- Fabric uses the SDK's offline observation and review APIs. Previous plan
+  documents require fresh collection, a new preview and independent approval.
+  The worker rejects a batch containing any incompatible target before writing.
 
 - Limit Firemon deployments on PAN-OS to live assessment when the worker
   cannot prove ownership of both the configuration and commit locks.

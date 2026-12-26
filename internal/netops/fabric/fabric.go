@@ -11,7 +11,7 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
-	"github.com/gatework/fabric/vendors/nxos"
+	"github.com/gatework/fabric/observation"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
@@ -20,7 +20,7 @@ import (
 )
 
 // platformNXOS is the connector profile supported by the Fabric SDK.
-const platformNXOS = nxos.Platform
+const platformNXOS = observation.Platform
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 

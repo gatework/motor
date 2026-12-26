@@ -14,8 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	fabricdevice "github.com/gatework/fabric/device"
-	"github.com/gatework/fabric/vendors/nxos"
-	"github.com/gatework/netops/capture"
+	"github.com/gatework/fabric/observation"
 	"github.com/gatework/netops/evidence"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/netops/parse"
@@ -302,15 +301,14 @@ func (r *Runner) collectSwitch(ctx context.Context, target access.Target, dims [
 }
 
 func readDimension(ctx context.Context, c Conversation, sw *fabricdevice.Switch, dim evidence.Dimension) collectedDimension {
-	if sw.Configured() && nxos.Absent(sw.Config, dim) {
-		sw.Coverage = sw.Coverage.With(dim, evidence.StatusComplete)
-		return collectedDimension{status: evidence.StatusComplete, at: time.Now(), facts: dimensionFacts(sw, dim)}
-	}
-	command, err := (nxos.Profile{}).Command(dim)
+	command, err := observation.Probe(sw, dim)
 	if err != nil {
 		return failedDimension(err)
 	}
-	raw, err := c.Show(ctx, command)
+	var raw string
+	if command != "" {
+		raw, err = c.Show(ctx, command)
+	}
 	if err != nil {
 		return failedDimension(err)
 	}
@@ -320,15 +318,10 @@ func readDimension(ctx context.Context, c Conversation, sw *fabricdevice.Switch,
 	if len(raw) > parse.DefaultMaxBytes {
 		return failedDimension(failure.New(failure.CodeLimit, "read device output"))
 	}
-	nxos.Observe(ctx, sw, dim, nxos.Text(ctx, capture.Output{Command: command, Raw: raw}))
-	if err := ctx.Err(); err != nil {
+	if err := observation.Record(ctx, sw, dim, raw); err != nil {
 		return failedDimension(err)
 	}
 	status := sw.Coverage.Status(dim)
-	if dim == fabricdevice.DimConfig && (sw.Config == nil || sw.Config.Hostname == "") && status.Complete() {
-		sw.Coverage = sw.Coverage.With(dim, evidence.StatusFailed)
-		return collectedDimension{status: evidence.StatusFailed, at: time.Now(), issues: []evidence.Issue{{Code: nxos.IssueConfigMalformed}}}
-	}
 	return collectedDimension{status: status, at: time.Now(), facts: dimensionFacts(sw, dim), issues: sw.Issues[dim]}
 }
 

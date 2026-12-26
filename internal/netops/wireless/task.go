@@ -13,9 +13,9 @@ import (
 	"github.com/hibiken/asynq"
 	"gorm.io/gorm"
 
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/netops/capture"
 	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/facts"
 	"github.com/gatework/netops/failure"
 	"github.com/gatework/wireless/vendors/h3c"
 
@@ -166,7 +166,7 @@ func (r *Runner) snapshot(ctx context.Context, c Collection, target access.Targe
 	prompt := session.Prompt()
 	vendor := h3c.New(h3c.Options{})
 	commands := vendor.CollectCommands(wirelessDimensions(c.Dimensions)...)
-	probe, identify := facts.Lookup(target.Profile)
+	probe, identify := profiles.Facts(target.Profile)
 	identify = identify && slices.Contains(c.Dimensions, DimClients)
 	if identify {
 		commands = append(commands, probe.Commands...)

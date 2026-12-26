@@ -110,6 +110,8 @@ func TestDecode_Outcomes(t *testing.T) {
 	all := h3cOutputs(t)
 	noClients := h3cOutputs(t)
 	delete(noClients, "display wlan client verbose")
+	shortClients := h3cOutputs(t)
+	shortClients[h3c.CommandClients] = strings.Replace(shortClients[h3c.CommandClients], "Total number of clients: 2", "Total number of clients: 3", 1)
 	shortBSS := h3cOutputs(t)
 	shortBSS[h3c.CommandBSS], _, _ = strings.Cut(shortBSS[h3c.CommandBSS], "AP name : AP-HALL")
 	tests := []struct {
@@ -123,6 +125,8 @@ func TestDecode_Outcomes(t *testing.T) {
 			map[string]string{DimAccessPoints: "complete", DimClients: "complete"}},
 		{"a rejected command is partial", noClients, []string{DimAccessPoints, DimClients}, CollectionPartial,
 			map[string]string{DimAccessPoints: "complete", DimClients: "failed"}},
+		{"client count mismatch does not confirm replacement", shortClients, []string{DimClients}, CollectionPartial,
+			map[string]string{DimClients: "partial"}},
 		{"truncated BSS does not confirm replacement", shortBSS, []string{DimBSSes}, CollectionPartial,
 			map[string]string{DimBSSes: "partial"}},
 		{"nothing answered", map[string]string{}, []string{DimClients}, CollectionFailed,

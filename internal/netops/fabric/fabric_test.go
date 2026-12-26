@@ -123,9 +123,9 @@ func setup(t *testing.T, changesEnabled bool) fixture {
 		}
 		f.leaf[name] = d
 	}
-	f.net.configs["10.9.0.1"] = fabric.LeafConfig("LEAF-1", gateway, true)
-	f.net.configs["10.9.0.2"] = fabric.LeafConfig("LEAF-2", "", true)
-	f.net.configs["10.9.0.3"] = fabric.LeafConfig("LEAF-3", gateway, true)
+	f.net.configs["10.9.0.1"] = fabric.LeafConfig("SZX9-LEF01", gateway, true)
+	f.net.configs["10.9.0.2"] = fabric.LeafConfig("SZX9-LEF02", "", true)
+	f.net.configs["10.9.0.3"] = fabric.LeafConfig("SZX9-LEF03", gateway, true)
 	devices := device.NewService(db)
 	f.svc = fabric.NewService(db, &queue{}, canceller{}, devices, resolver{devices: devices},
 		fabric.Config{ChangesEnabled: changesEnabled, DeviceTimeout: time.Minute})
@@ -337,7 +337,7 @@ func TestChange_Execution(t *testing.T) {
 			ip := f.leaf["SZX9-LEF02"].IP
 			f.net.writes[ip], f.net.execErr = tt.write, tt.execErr
 			if tt.drift {
-				f.net.configs[ip] = strings.Replace(f.net.configs[ip], "LEAF-2", "LEAF-2B", 1)
+				f.net.configs[ip] = strings.Replace(f.net.configs[ip], "SZX9-LEF02", "SZX9-LEF02B", 1)
 			}
 			reviewed, err := f.svc.ApproveChange(ctx, 2, ch.ID, fabric.Review{Version: ch.Version, WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Hour)})
 			if err != nil {
@@ -389,6 +389,11 @@ func TestChange_LegacyPlanRequiresNewPreview(t *testing.T) {
 	if err := f.db.WithContext(ctx).Model(&fabric.ChangeTarget{}).Where("change_id = ?", ch.ID).
 		Updates(map[string]any{"plan": oldPlan, "plan_sha256": string(evidence.DigestString(oldPlan))}).Error; err != nil {
 		t.Fatal(err)
+	}
+	review.Version = approved.Version
+	_, err = f.svc.ApproveChange(ctx, 2, ch.ID, review)
+	if e, ok := errors.AsType[*apperr.Error](err); !ok || e.Reason != "fabric.plan_unavailable" {
+		t.Fatalf("ApproveChange(legacy) = %v", err)
 	}
 	err = f.svc.ExecuteChange(ctx, 1, ch.ID, approved.Version)
 	if e, ok := errors.AsType[*apperr.Error](err); !ok || e.Reason != "fabric.plan_unavailable" {
@@ -492,7 +497,7 @@ func TestChange_RequiresEnabledAndStopsAfterFailure(t *testing.T) {
 	t.Parallel()
 	f := setup(t, false)
 	ctx := t.Context()
-	f.net.configs["10.9.0.3"] = fabric.LeafConfig("LEAF-3", "", true)
+	f.net.configs["10.9.0.3"] = fabric.LeafConfig("SZX9-LEF03", "", true)
 	f.collect(t, "9c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
 	ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
 		ChangeSpec: f.gatewaySpec("SZX9-LEF02", "SZX9-LEF03"), RequestKey: "9c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a02",

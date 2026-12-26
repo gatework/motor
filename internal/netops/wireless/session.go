@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gatework/net-connector/driver"
+	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/net-connector/terminal"
 	"github.com/gatework/net-connector/vendors/h3c"
 	"github.com/gatework/netops/capture"
@@ -45,7 +46,7 @@ type apReader struct {
 // read uses an isolated controller session for a single AP. The selected AP
 // address comes from the controller and the probe comes from netops.
 func (a apReader) read(ctx context.Context, ap sdk.AccessPoint) (rows []Neighbor, err error) {
-	probe, ok := neighbor.Lookup(a.target.Profile)
+	probe, ok := profiles.Neighbor(a.target.Profile)
 	if !ok || a.target.Profile != wh3c.Platform || probe.Protocol != neighbor.LLDP {
 		return nil, failure.New(failure.CodeUnsupported, "wireless: AP neighbor probe")
 	}
@@ -59,7 +60,11 @@ func (a apReader) read(ctx context.Context, ap sdk.AccessPoint) (rows []Neighbor
 	// Recognize both endpoints and verify the prompt on every transition.
 	g := h3c.Grammar()
 	g.Prompts = []terminal.Prompt{{Mode: terminal.ModePrivileged, Expr: `<[^<>\s]+>`}}
-	s, err := access.OpenWithDriver(ctx, a.target, driver.NewBase(a.target.Profile, g))
+	drv, err := driver.BuildBase(a.target.Profile, g)
+	if err != nil {
+		return nil, failure.Wrap(failure.CodeInvalid, "wireless: AP grammar", err)
+	}
+	s, err := access.OpenWithDriver(ctx, a.target, drv)
 	if err != nil {
 		return nil, err
 	}

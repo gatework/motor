@@ -1,4 +1,4 @@
-Total clients: 2
+Total number of clients: 2
 MAC address : 0200-0000-0101
 IP address: 198.51.100.10
 AP name : AP-LAB
