@@ -14,7 +14,7 @@ import (
 
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/observation"
-	"github.com/gatework/netops/assess"
+	"github.com/gatework/netops/v2/assess"
 
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -186,7 +186,12 @@ func (s *Service) latestAssessment(ctx context.Context, fabricID int64) (*Assess
 	}
 	scope := model{devices: devices, generations: gens}.assessmentScope()
 	var a Assessment
-	err = s.db.WithContext(ctx).Where("fabric_id = ? AND result_hash LIKE ?", fabricID, scope+"%").Order("id DESC").Take(&a).Error
+	// An assessment summarizes the whole fabric. A subsequent write to
+	// any member retires that summary from current views and counts.
+	err = s.db.WithContext(ctx).Where("fabric_id = ? AND result_hash LIKE ?", fabricID, scope+"%").
+		Where(`NOT EXISTS (SELECT 1 FROM fabric_refreshes r
+			WHERE r.fabric_id = fabric_assessments.fabric_id AND r.invalidated_at >= fabric_assessments.checked_at)`).
+		Order("id DESC").Take(&a).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil //nolint:nilnil // a fabric that was never assessed has no assessment
 	}

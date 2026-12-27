@@ -120,7 +120,7 @@ func (r *Runner) before(ctx context.Context, c Conversation, tg ChangeTarget, t 
 	if result, _ := health(ctx, c, tg, sw, nil); result != assurance.Pass {
 		return nil, failureReport("runtime_unavailable")
 	}
-	report := r.svc.assurance.Check(ctx, t.Device, tg.AssuranceScope.Business, tg.VLAN, time.Time{})
+	report := r.svc.assurance.Check(ctx, t.Device, tg.AssuranceScope.Business, tg.domain(), time.Time{})
 	if report.Result == assurance.Skipped {
 		report.Result = assurance.Pass
 	}
@@ -174,7 +174,10 @@ func (r *Runner) intent(ctx context.Context, tg ChangeTarget, report assurance.R
 			return errWindow
 		}
 		res := tx.Model(&ChangeTarget{}).Where("id = ? AND status = ? AND NOT attempted", tg.ID, ChangeTargetRunning).Update("attempted", true)
-		return database.Affected(res, ErrChangeConflict)
+		if err := database.Affected(res, ErrChangeConflict); err != nil {
+			return err
+		}
+		return invalidateObservations(tx, tg.AssuranceScope, r.svc.now())
 	})
 }
 

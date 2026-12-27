@@ -1,6 +1,6 @@
 # 联合诊断与 Fabric 变更升级指南
 
-适用于 Motor v0.5.0。接口前缀是 `/api/v1/netops`，字段和权限详见 [OpenAPI](netops.openapi.yaml) 与 [能力目录](capabilities.md)。
+适用于 Motor v0.7.0、数据库迁移 42、Fabric SDK 审阅文档格式 3。接口前缀为 `/api/v1/netops`，字段和权限详见 [OpenAPI](netops.openapi.yaml) 与 [能力目录](capabilities.md)。
 
 ## 适用边界
 
@@ -14,9 +14,9 @@
 
 ## 构建与依赖
 
-Motor v0.5.0 使用 Go 1.27.5，锁定 [go-netdisco v0.4.0](https://github.com/gatework/go-netdisco/releases/tag/v0.4.0)、[go-zabbix v0.9.0](https://github.com/gatework/go-zabbix/releases/tag/v0.9.0) 和 [fabric v0.25.0](https://github.com/gatework/fabric/releases/tag/v0.25.0)。在 Motor 仓库运行 `GOWORK=off make check` 和 `GOWORK=off make build` 即可独立验证并生成 `bin/motor`。数据库和 HTTP 回归需指定专用的 `MOTOR_TEST_DATABASE_URL` 与 `MOTOR_TEST_REDIS_ADDR`。测试会创建、清理 PostgreSQL schema 并清空测试 Redis。
+发布验收使用 [go.mod](../go.mod) 中锁定的 SDK。先配置独立测试实例的 `MOTOR_TEST_DATABASE_URL` 与 `MOTOR_TEST_REDIS_ADDR`，再在 Motor 目录执行 `GOWORK=off make check`。测试会创建、清理 PostgreSQL schema 并清空测试 Redis。缺少连接设置时部分集成测试会跳过。
 
-跨仓联调时将四个仓库同级放置，运行 `make check-workspace` 和 `make build-workspace`。这两个目标临时生成 Go 工作区，保留发布用的 go.mod。若本机默认工具链低于 1.27.5，可向 make 传入 `GOTOOLCHAIN=go1.27.5`。
+SDK 的 `review.Plan.Segment()` 给出已审阅的区域、VNI、目标 VLAN 与 VRF。Motor 把这些信息、执行归属和成员代次纳入审批摘要。格式 2 及更早的文档只可用于历史查询，必须重新预览和审批。
 
 | 调用方 | 升级要点 |
 | --- | --- |
@@ -28,8 +28,8 @@ Motor v0.5.0 使用 Go 1.27.5，锁定 [go-netdisco v0.4.0](https://github.com/g
 ## 数据库与切换
 
 1. 关闭新写入并排空执行中的任务。核对 `fabric_changes`、`deployment_targets`、`device_leases` 和 `fabric_locks`。已下发但结论不明的设备按原版本人工核查。停止旧 worker 和 API，备份数据库和现有配置。
-2. 执行 `motor migrate status`，确认当前为 36。执行 `motor migrate up`、`motor seed` 并再次检查状态。先保持 `fabric.changes_enabled` 和 `deploy.enabled` 关闭。API、worker 使用同一版本、来源、时区和轮询配置。
-3. 同步设备，检查冲突和重复地址。对每个 Fabric 重新执行完整采集。旧证据、旧计划与旧部署保持可查。旧计划及缺少身份快照的部署不能继续执行，按新身份重新预览和审批。
+2. 执行 `motor migrate status` 并记录当前版本。执行 `motor migrate up`、`motor seed` 并确认已达 42。先保持 `fabric.changes_enabled` 和 `deploy.enabled` 关闭。API、worker 使用同一版本、来源、时区和轮询配置。
+3. 同步设备，检查冲突和重复地址。逐台明确执行归属，再对每个 Fabric 重新执行完整采集。旧证据、旧计划与旧部署保持可查。旧计划及缺少身份快照的部署不能继续执行，按新身份重新预览和审批。
 4. 盘点在用专线两端的设备与接口。没有设备或接口的历史记录无法自动归入影响范围，应先补齐。用联合诊断验证绑定，逐个处理待确认、歧义及换机后失效记录。确认 API 的 `/readyz`、权限目录和 worker 恢复任务正常。
 5. 先在隔离环境执行一次已审批的单目标变更，检查配置、运行态、端口采样时间和复核记录，再按现场窗口启用写入。
 
@@ -40,8 +40,23 @@ Motor v0.5.0 使用 Go 1.27.5，锁定 [go-netdisco v0.4.0](https://github.com/g
 | 39 | 从在用专线的 A/Z 端生成待确认绑定，合并常见 NX-OS 接口别名，保留原专线字段。 |
 | 40 | 诊断按操作者和请求键去重。变更校验和人工意见追加保存。 |
 | 41 | 新增通用部署身份快照、变更审阅摘要、目标范围和两类复核结果。历史授权不回填。 |
+| 42 | 新增成员执行归属及所绑定的设备代次，默认未授权。端口 IP 绑定可选填 VRF。写入意图与目标观测失效时间在同一事务保存。 |
 
-回退前停止新旧执行器，保存新产生的审批、身份确认、采集尝试、端口绑定、诊断和执行记录。未发生设备写入的演练环境可按 `motor migrate down` 每次回退一版，连续五次回到 36，再恢复原应用。回退会删除新增列和表。已经写入设备时应逐台对账、保留隔离标记并决定后续修复，数据库降级不会撤销设备配置。不要让旧 worker 接管新版本遗留的待执行任务。
+回退前停止新旧执行器，保存新产生的审批、身份确认、采集尝试、端口绑定、诊断和执行记录。未发生设备写入的演练环境可按 `motor migrate down` 每次回退一版，回到原有版本。回退 42 会删除归属和刷新状态，并使待执行审批与相关设备的当前证据失效。已经写入设备时应逐台对账、保留隔离标记并决定后续修复，数据库降级不会撤销设备配置。不要让旧 worker 接管新版本遗留的待执行任务。
+
+## 执行归属与写后刷新
+
+在重新采集前，具有 `network:fabric:edit` 权限的管理员先用 `GET /fabrics/members` 核对成员身份与版本，再用 `PUT /fabrics/members/{deviceId}` 手动指定归属。例如将版本 3 的成员交给 Motor 管理时，提交以下请求体。
+
+```json
+{"version":3,"source":"manual","fabricId":2,"execution_owner":"motor"}
+```
+
+自动归属、未指定或显式 `unassigned` 的成员只能读取。设备联系人 `owner` 不参与授权。移交前停止原执行器的写入并处理未决租约和隔离。先撤销原授权，再在接收方明确授权。两个系统不会互相同步授权。切换至 `cli` 后 Motor 拒绝执行，移交回来时仍需重新采集和审批。相同 IP 不同 VRF 时，业务校验只采用已审批 VRF 的学习记录，缺失或冲突的证据归为 `unknown`。
+
+为端口绑定 IP 时，可在绑定请求中指定 `vrf` 区分重叠地址。名称区分大小写。绑定的 VRF 与目标计划不一致时，预览会阻止该目标。未限定 VRF 的发现仍会将同地址多 VRF 视为歧义。MAC 绑定按 VLAN 与端口核对。
+
+写入意图会立即屏蔽目标的旧观测，写入前的评估和告警计数只在历史查询中保留。已有运行态采集排队时，恢复任务会在空闲后补排全量采集。配置或必要健康检查尚未采集完整时，恢复任务会在至少五分钟后再次安排只读补采。可选表的旧数据仍受失效时间限制。设备关闭会话失败时，即便回读成功仍须检查隔离和 `uncertain` 终态。请分别查看已确认的配置、运行态和业务结果。
 
 ## 诊断和绑定
 
@@ -51,7 +66,7 @@ Motor v0.5.0 使用 Go 1.27.5，锁定 [go-netdisco v0.4.0](https://github.com/g
 {"requestKey":"9b3a654a-170e-41ff-941a-5546d692a523","deviceId":42,"port":"Eth1/1"}
 ```
 
-也可以提供 `circuitId`、`endpoint`（单个 IP 或 MAC，可附带 Fabric 和 VNI），或 `fabricId` 加 `vni`。按返回 ID 查询 `GET /assessments/{id}`。同一操作者用同一键重试会得到原任务，换参数须换键。任务只向外部系统发起读取。`partial` 表示覆盖不完整，不能据此断言没有端点。`complete` 表示诊断完整，仍须检查各项证据的结果。候选路径最多 200 条，IP 反查最多跟踪 32 个 MAC。
+也可以提供 `circuitId`、`endpoint`（单个 IP 或 MAC，可附带 Fabric 和 VNI），或 `fabricId` 加 `vni`。端点和网段查询均可指定 `vlan` 与 `vrf`。按返回 ID 查询 `GET /assessments/{id}`。同一操作者用同一键重试会得到原任务，换参数须换键。任务只向外部系统发起读取。`partial` 表示覆盖不完整，不能据此断言没有端点。`complete` 表示诊断完整，仍须检查各项证据的结果。候选路径最多 200 条，IP 反查最多跟踪 32 个 MAC。请以 `observations` 中各维度的批次、时间和最近尝试为准，顶层 `collectionId` 仅标识主来源。
 
 `network:assurance:query` 可发起诊断、读取本人结果和列出绑定。另有 `network:assurance:edit` 时，诊断可自动保存唯一、可验证的匹配。查询权限单独使用时匹配仅供查看。自动匹配不覆盖手工选择，歧义须人工处理。
 

@@ -5,9 +5,9 @@ import (
 	"strings"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/facts"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/facts"
 	"github.com/gatework/wireless/vendors/h3c"
 )
 

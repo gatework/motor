@@ -14,8 +14,8 @@ import (
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/observation"
 	"github.com/gatework/fabric/review"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
@@ -100,7 +100,7 @@ func TestParseEndpoint(t *testing.T) {
 }
 
 func testLeaf(cfg *fabricdevice.Config) *fabricdevice.Switch {
-	id := fabricdevice.Identity{Name: cfg.Hostname, Role: sdk.RoleLeaf, Mgmt: netip.MustParseAddr("10.0.0.7")}
+	id := fabricdevice.Identity{Name: cfg.Hostname, Role: sdk.RoleLeaf, Region: "west", Mgmt: netip.MustParseAddr("10.0.0.7")}
 	sw := &fabricdevice.Switch{Config: cfg, Identity: id}
 	if cfg.Hostname == "LEAF-A" {
 		sw.Mgmt = netip.MustParseAddr("10.0.0.1")

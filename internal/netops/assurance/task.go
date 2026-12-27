@@ -48,6 +48,10 @@ func (q *Query) normalize() bool {
 	q.RequestKey = key.String()
 	q.Port = canonical(q.Port)
 	q.Endpoint = strings.TrimSpace(q.Endpoint)
+	q.VRF = strings.TrimSpace(q.VRF)
+	if q.VLAN < 0 || q.VLAN > 4094 || len(q.VRF) > 128 || (q.VRF != "" || q.VLAN > 0) && (q.CircuitID > 0 || q.DeviceID > 0) {
+		return false
+	}
 	switch {
 	case q.CircuitID > 0:
 		return q.FabricID == 0 && q.Port == "" && q.DeviceID == 0 && q.Endpoint == "" && q.VNI == 0

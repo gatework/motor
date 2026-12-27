@@ -96,6 +96,15 @@ incomplete or stale coverage as unknown, never healthy.
 
 ## Fabric
 
+**Execution owner** (`execution_owner`):
+The controller explicitly granted writes for one fabric assignment and device
+identity. Values are `motor`, `cli` and `unassigned`. Inventory's `owner` remains
+the human contact. Only an explicit Motor grant allows Motor to write.
+
+**Observation invalidation**:
+The durable cutoff set with a target's write intent. Older readings remain
+in history while a fresh collection of that target is pending.
+
 **Fabric**:
 A VXLAN/EVPN fabric of Cisco NX-OS leaves, borders and spines, normally one
 per site. Operators create fabrics; roles come from the inventory

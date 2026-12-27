@@ -41,14 +41,18 @@ func TestAPDialogue(t *testing.T) {
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
 		reader := bufio.NewReader(conn)
 		fmt.Fprint(conn, "\r\n<WLC>")
-		for _, step := range []struct{ want, reply string }{
+		for n, step := range []struct{ want, reply string }{
 			{"screen-length disable", "<WLC>"}, {"telnet 192.0.2.25", "Username:"}, {"tester", "Password:"}, {"ap-secret", "<AP25>"},
 			{"screen-length disable", "<AP25>"},
 			{probe.Command, "LocalIf  Chassis ID      Port ID  System Name\r\nGE1/0/1  0011-2233-4455  GE1/0/2  SW1\r\n<AP25>"}, {"quit", "<WLC>"},
 		} {
 			line, e := reader.ReadString('\n')
-			if e != nil || strings.TrimSpace(line) != step.want {
-				done <- fmt.Errorf("unexpected command or read error: %w", e)
+			if e != nil {
+				done <- fmt.Errorf("read dialogue step %d: %w", n+1, e)
+				return
+			}
+			if strings.TrimSpace(line) != step.want {
+				done <- fmt.Errorf("unexpected dialogue at step %d", n+1)
 				return
 			}
 			if _, e = fmt.Fprint(conn, "\r\n"+step.reply); e != nil {
@@ -59,7 +63,7 @@ func TestAPDialogue(t *testing.T) {
 		done <- nil
 	}()
 	a := apReader{
-		target: access.Target{Profile: h3c.Platform, Device: device.Device{IP: "127.0.0.1"}, Config: access.ConnectionConfig{
+		target: access.Target{Profile: h3c.Platform, Device: device.Device{IP: "127.0.0.1", Name: "WLC"}, Config: access.ConnectionConfig{
 			Protocol: "telnet", Port: ln.Addr().(*net.TCPAddr).Port, CommandTimeout: time.Second,
 			Credentials: access.Credentials{Username: "ops", Password: "controller-secret"},
 		}},
@@ -67,7 +71,7 @@ func TestAPDialogue(t *testing.T) {
 	}
 	out, err := a.read(t.Context(), sdk.AccessPoint{Name: "AP25", IP: netip.MustParseAddr("192.0.2.25"), State: sdk.APRun})
 	if e := <-done; e != nil {
-		t.Fatal(e)
+		t.Fatal(e, err)
 	}
 	if err != nil || len(out) != 1 || out[0].RemoteName != "SW1" || out[0].LocalInterface != "GE1/0/1" || out[0].RemoteInterface != "GE1/0/2" {
 		t.Fatalf("AP query: err=%v outcome=%#v", err, out)

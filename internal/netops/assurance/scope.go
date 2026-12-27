@@ -13,7 +13,7 @@ import (
 
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/motor/internal/netops/circuit"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 var errBinding = errors.New("assurance: affected port binding missing, ambiguous or stale")

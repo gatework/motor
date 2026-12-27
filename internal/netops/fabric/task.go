@@ -151,6 +151,9 @@ func (r *Runner) recover(ctx context.Context, _ *asynq.Task) error {
 	if err := r.recoverChanges(ctx); err != nil {
 		return err
 	}
+	if err := r.svc.recoverRefreshes(ctx); err != nil {
+		return err
+	}
 	return r.svc.prune(ctx)
 }
 

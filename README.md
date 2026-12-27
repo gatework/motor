@@ -5,13 +5,26 @@ PostgreSQL, Casbin, asynq on Redis.
 
 ## Joint diagnostics and change review
 
-Read the [cross-repository review](docs/assurance-review.md) and [upgrade and operations guide](docs/assurance.md) for migrations 37–41,
-SDK integration, binding permissions and recovery. Motor v0.5.0 pins
-go-netdisco v0.4.0, go-zabbix v0.9.0 and fabric v0.25.0. Run
+Read the [cross-repository review](docs/assurance-review.md) and [upgrade and operations guide](docs/assurance.md) for migrations 37–42,
+SDK integration, binding permissions and recovery. See [go.mod](go.mod)
+for the SDK versions. Run
 `GOWORK=off make check` and `GOWORK=off make build` from this repository.
 During cross-repository
 development, keep the three SDKs beside Motor. With Go 1.27.5, run
 `make check-workspace` and `make build-workspace`.
+
+## Upgrade to v0.7.0
+
+Drain pending writes, reconcile outstanding receipts and stop the API and workers.
+Back up PostgreSQL and the snapshot archive. Apply `motor migrate up` and
+`motor seed`. Confirm migration 42 before starting the new API and workers
+with writes disabled. Manually assign each managed Fabric target to
+`execution_owner: motor`. Recollect, preview and obtain independent approval
+before enabling writes. Previous review documents remain historical records.
+
+For Firemon, recollect or reimport the original configuration with model 20.
+Rebuild plans and obtain fresh approvals. Reimporting the same archived input
+preserves its previous observation time.
 
 ## Upgrade to v0.3.0
 

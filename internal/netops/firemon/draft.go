@@ -15,7 +15,7 @@ import (
 	fm "github.com/gatework/firemon"
 	"github.com/gatework/firemon/design"
 	"github.com/gatework/firemon/query"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"

@@ -12,7 +12,9 @@ import (
 	sdk "github.com/gatework/fabric"
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/observation"
+	"github.com/gatework/netops/v2/evidence"
 
+	"github.com/gatework/motor/internal/netops/assurance"
 	"github.com/gatework/motor/internal/platform/page"
 )
 
@@ -31,30 +33,31 @@ type EndpointFilter struct {
 // Endpoint is one place a MAC or host address was observed. Local means
 // learned on a port of the device; remote means reached through a VTEP.
 type Endpoint struct {
-	FabricID           int64     `json:"fabricId"`
-	FabricCode         string    `json:"fabricCode"`
-	DeviceID           int64     `json:"deviceId"`
-	DeviceName         string    `json:"deviceName"`
-	MAC                string    `json:"mac"`
-	IP                 string    `json:"ip"`
-	VLAN               *int      `json:"vlan"`
-	Topology           *int      `json:"topology"`
-	VNI                *int      `json:"vni"`
-	VRF                string    `json:"vrf"`
-	PeerLearned        bool      `json:"peerLearned"`
-	Bundle             string    `json:"bundle"`
-	Members            []string  `json:"members,omitempty"`
-	Owners             []string  `json:"owners,omitempty"`
-	Conflict           bool      `json:"conflict"`
-	MemberGeneration   int64     `json:"memberGeneration"`
-	IdentityGeneration int64     `json:"identityGeneration"`
-	CollectionID       int64     `json:"collectionId"`
-	Location           string    `json:"location"`
-	Interface          string    `json:"interface"`
-	NextHop            string    `json:"nextHop"`
-	Source             string    `json:"source"`
-	Evidence           string    `json:"evidence"`
-	ObservedAt         time.Time `json:"observedAt"`
+	Observations       []assurance.ObservationRef `json:"observations,omitempty"`
+	FabricID           int64                      `json:"fabricId"`
+	FabricCode         string                     `json:"fabricCode"`
+	DeviceID           int64                      `json:"deviceId"`
+	DeviceName         string                     `json:"deviceName"`
+	MAC                string                     `json:"mac"`
+	IP                 string                     `json:"ip"`
+	VLAN               *int                       `json:"vlan"`
+	Topology           *int                       `json:"topology"`
+	VNI                *int                       `json:"vni"`
+	VRF                string                     `json:"vrf"`
+	PeerLearned        bool                       `json:"peerLearned"`
+	Bundle             string                     `json:"bundle"`
+	Members            []string                   `json:"members,omitempty"`
+	Owners             []string                   `json:"owners,omitempty"`
+	Conflict           bool                       `json:"conflict"`
+	MemberGeneration   int64                      `json:"memberGeneration"`
+	IdentityGeneration int64                      `json:"identityGeneration"`
+	CollectionID       int64                      `json:"collectionId"`
+	Location           string                     `json:"location"`
+	Interface          string                     `json:"interface"`
+	NextHop            string                     `json:"nextHop"`
+	Source             string                     `json:"source"`
+	Evidence           string                     `json:"evidence"`
+	ObservedAt         time.Time                  `json:"observedAt"`
 }
 
 // EndpointGap is an unavailable table, including on devices with no matches.
@@ -133,7 +136,7 @@ func (s *Service) LocateEndpoints(ctx context.Context, f EndpointFilter) ([]Endp
 		}
 		for _, l := range locations.Matches {
 			base := bases[l.Device.Key()]
-			out = append(out, fromLocation(base, l, m.obs[base.DeviceID]))
+			out = append(out, fromLocation(base, l, m.obs[base.DeviceID], fb, now))
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Endpoint) int {
@@ -142,17 +145,20 @@ func (s *Service) LocateEndpoints(ctx context.Context, f EndpointFilter) ([]Endp
 	return out, gaps, nil
 }
 
-func fromLocation(e Endpoint, l observation.Location, obs map[string]Observation) Endpoint {
+func fromLocation(e Endpoint, l observation.Location, obs map[string]Observation, f Fabric, now time.Time) Endpoint {
 	source := obs[string(l.Source)]
 	e.Source, e.Evidence, e.ObservedAt = dimensionName(l.Source), string(l.Status), source.ObservedAt
 	if source.CollectionID != nil {
 		e.CollectionID = *source.CollectionID
 	}
-	if l.PortSource != "" {
-		if at := obs[string(l.PortSource)].ObservedAt; at.Before(e.ObservedAt) {
-			e.ObservedAt = at
-		}
+	dims := []evidence.Dimension{l.Source, l.PortSource}
+	if l.VLAN.Valid() {
+		dims = append(dims, fabricdevice.DimConfig, fabricdevice.DimNVEVNIs)
 	}
+	if l.Bundle != "" || len(l.Members) > 0 {
+		dims = append(dims, fabricdevice.DimPortChannels)
+	}
+	e.Observations, e.ObservedAt = references(obs, f, now, dims...)
 	e.MAC, e.Interface, e.VRF = string(l.MAC), l.Port, l.VRF
 	e.PeerLearned, e.Conflict = l.PeerLearned, l.Conflict
 	e.Bundle, e.Members, e.Owners = l.Bundle, l.Members, l.Owners
@@ -181,6 +187,34 @@ func fromLocation(e Endpoint, l observation.Location, obs map[string]Observation
 		e.Location = "unknown"
 	}
 	return e
+}
+
+// references preserves source and latest attempt together. The aggregate
+// time represents the oldest usable dimension, not a synthetic single batch.
+func references(obs map[string]Observation, f Fabric, now time.Time, dims ...evidence.Dimension) ([]assurance.ObservationRef, time.Time) {
+	seen := make(map[evidence.Dimension]bool, len(dims))
+	var refs []assurance.ObservationRef
+	var oldest time.Time
+	for _, dim := range dims {
+		o, ok := obs[string(dim)]
+		if dim == "" || !ok || seen[dim] {
+			continue
+		}
+		seen[dim] = true
+		status := effectiveStatus(o, f, now)
+		ref := assurance.ObservationRef{Dimension: dimensionName(dim), ObservedAt: o.ObservedAt, Status: string(status), AttemptedAt: o.AttemptedAt, AttemptStatus: o.AttemptStatus}
+		if o.CollectionID != nil {
+			ref.CollectionID = *o.CollectionID
+		}
+		if o.AttemptCollectionID != nil {
+			ref.AttemptCollectionID = *o.AttemptCollectionID
+		}
+		if status.Usable() && (oldest.IsZero() || o.ObservedAt.Before(oldest)) {
+			oldest = o.ObservedAt
+		}
+		refs = append(refs, ref)
+	}
+	return refs, oldest
 }
 
 func parseEndpoint(keyword string) (endpointQuery, error) {

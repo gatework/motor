@@ -3,6 +3,7 @@ package wireless
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -10,9 +11,10 @@ import (
 	"github.com/gatework/net-connector/profiles"
 	"github.com/gatework/net-connector/terminal"
 	"github.com/gatework/net-connector/vendors/h3c"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/neighbor"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/neighbor"
 	sdk "github.com/gatework/wireless"
 	wh3c "github.com/gatework/wireless/vendors/h3c"
 
@@ -21,7 +23,7 @@ import (
 
 // CollectionSession is the read-only surface the collection uses.
 type CollectionSession interface {
-	Collect(ctx context.Context, commands []string) (capture.Capture, error)
+	Collect(ctx context.Context, commands []string, b *budget.Budget) (capture.Capture, error)
 	Prompt() string
 	Close() error
 }
@@ -59,7 +61,12 @@ func (a apReader) read(ctx context.Context, ap sdk.AccessPoint) (rows []Neighbor
 
 	// Recognize both endpoints and verify the prompt on every transition.
 	g := h3c.Grammar()
-	g.Prompts = []terminal.Prompt{{Mode: terminal.ModePrivileged, Expr: `<[^<>\s]+>`}}
+	if ap.Name == "" || strings.ContainsAny(ap.Name, "<> \t\r\n") {
+		return nil, failure.New(failure.CodeInvalid, "wireless: missing or invalid AP name")
+	}
+	// Learn the controller hostname for connector's identity gate. Allow
+	// only the selected AP prompt during the nested dialogue.
+	g.Prompts = []terminal.Prompt{{Mode: terminal.ModePrivileged, Expr: "<(?:" + terminal.Host + "|" + regexp.QuoteMeta(ap.Name) + ")>"}}
 	drv, err := driver.BuildBase(a.target.Profile, g)
 	if err != nil {
 		return nil, failure.Wrap(failure.CodeInvalid, "wireless: AP grammar", err)
@@ -79,10 +86,12 @@ func (a apReader) read(ctx context.Context, ap sdk.AccessPoint) (rows []Neighbor
 			{Name: "ap_password", Pattern: `(?i)password:`, Reply: terminal.Answer(a.password)},
 		},
 	})
-	if err != nil || !login.OK() || login.Prompt == "" || login.Prompt == a.prompt {
+	// Sensitive responses intentionally omit prompts. Use session state.
+	apPrompt := s.Prompt()
+	if err != nil || !login.OK() || apPrompt != "<"+ap.Name+">" || apPrompt == a.prompt {
 		return nil, failure.Wrap(failure.CodeUnconfirmed, "wireless: AP login", err)
 	}
-	return readAPProbe(ctx, s, g.Preparation, probe, login.Prompt, a.prompt)
+	return readAPProbe(ctx, s, g.Preparation, probe, apPrompt, a.prompt)
 }
 
 func readAPProbe(ctx context.Context, s *access.Session, preparation []string, probe neighbor.Probe, apPrompt, controllerPrompt string) ([]Neighbor, error) {
@@ -99,7 +108,7 @@ func readAPProbe(ctx context.Context, s *access.Session, preparation []string, p
 		return nil, failure.Wrap(failure.CodeUnconfirmed, "wireless: AP prompt", ctx.Err())
 	}
 	exit, err := s.Run(ctx, terminal.Command{Text: "quit", Sensitive: true})
-	if err != nil || !exit.OK() || exit.Prompt != controllerPrompt {
+	if err != nil || !exit.OK() || s.Prompt() != controllerPrompt {
 		return nil, failure.Wrap(failure.CodeUnconfirmed, "wireless: AP exit", err)
 	}
 	parsed, err := probe.Parse(body)

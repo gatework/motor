@@ -139,7 +139,9 @@ A preview accepts optional `requiredPorts` in addition to interfaces carrying th
 
 The worker checks all targets before the first write and rechecks each target immediately before its write. Inspect configuration readback (`verified`), runtime health (`runtimeResult`) and required Netdisco and Zabbix evidence (`businessResult`) separately. Business samples must postdate readback. A result of `not_required` means the scope has no required business observations. If a change stops, inspect its checks and record the disposition. A review leaves the original outcome and any quarantine in place. If a target failed after successful configuration readback, review the change before creating a fresh preview on that fabric and VNI.
 
-A membership's `generation` changes on reassignment. Collection targets retain `memberGeneration` and `identityGeneration`. Evidence from a different assignment or device cannot satisfy the current checks. After upgrading, collect fresh evidence and create a new preview with a new request key for any plan missing the current review digest or scope. Previous documents remain readable in change history. They cannot be approved or executed. An incompatible document in a queued batch stops the entire batch before any device write.
+A membership's `generation` changes on reassignment or transfer of `execution_owner`. Only manual members explicitly assigned to `motor` can receive a Fabric change. Device contact information has no bearing on this grant. Collection targets retain `memberGeneration` and `identityGeneration`. After migration 42, assign ownership, collect fresh evidence and create a new preview with a new request key. Older plans remain readable in change history. An incompatible document in a queued batch stops the entire batch before any device write.
+
+Review format 3 binds the region, VNI, local target VLAN and VRF to the target checks. An IP in a different VRF cannot prove service health. Diagnosis supports `vlan` and `vrf` selectors for endpoint and segment queries. Each location reports the source collection and latest attempt per contributing dimension in `observations`. A write intent immediately invalidates earlier readings for that target. Recovery schedules a full read if a narrower collection prevented refresh. A session-close failure still quarantines the device even after successful readback.
 
 | Area | New | Status |
 |---|---|---|
@@ -153,7 +155,7 @@ A membership's `generation` changes on reassignment. Collection targets retain `
 
 ## Wireless (wireless) — phase 6
 
-Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export}`. Wireless v0.2.0 supplies the H3C controller decoder. Collections for other platforms report `unsupported_platform` and preserve earlier observations. Targeted AP LLDP reports the advertised name, chassis and port through the NetOps probe. New observations leave the remote management address, radio administrative state, and BSS state and client count unknown where the SDK omits them.
+Prefix `wireless`. Keys `network:wireless:{list,query,collect,edit,import,export}`. The Wireless SDK supplies the H3C controller decoder. Collections for other platforms report `unsupported_platform` and preserve earlier observations. Targeted AP LLDP verifies the selected AP prompt before reading neighbors and the controller prompt on return. It reports the advertised name, chassis and port through the NetOps probe. New observations leave the remote management address, radio administrative state, and BSS state and client count unknown where the SDK omits them.
 
 | Area | New | Status |
 |---|---|---|

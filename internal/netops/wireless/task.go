@@ -14,9 +14,10 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/evidence"
-	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/evidence"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/wireless/vendors/h3c"
 
 	"github.com/gatework/motor/internal/netops/access"
@@ -159,6 +160,13 @@ func (r *Runner) snapshot(ctx context.Context, c Collection, target access.Targe
 	cfg := r.svc.cfg
 	target.Config.CommandTimeout = max(target.Config.CommandTimeout, cfg.CommandTimeout)
 	target.Config.MaxOutputBytes = max(target.Config.MaxOutputBytes, int(cfg.MaxOutputBytes))
+	if budget.FromContext(ctx) == nil {
+		b, err := budget.New(budget.Limits{})
+		if err != nil {
+			return failedCollection(c.Dimensions, r.svc.now(), string(failure.Primary(err)))
+		}
+		ctx = budget.WithContext(ctx, b)
+	}
 	session, err := r.dial(ctx, target)
 	if err != nil {
 		return failedCollection(c.Dimensions, r.svc.now(), string(failure.Primary(err)))
@@ -171,7 +179,7 @@ func (r *Runner) snapshot(ctx context.Context, c Collection, target access.Targe
 	if identify {
 		commands = append(commands, probe.Commands...)
 	}
-	raw, readErr := session.Collect(ctx, commands)
+	raw, readErr := session.Collect(ctx, commands, budget.FromContext(ctx))
 	closeErr := session.Close()
 	if prompt == "" || !captureAtPrompt(raw, prompt) {
 		return failedCollection(c.Dimensions, r.svc.now(), "controller_prompt_mismatch")

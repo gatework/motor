@@ -9,7 +9,7 @@ import (
 
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/observation"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
@@ -31,6 +31,44 @@ func checkCoverage(t *testing.T, f fixture, fabricID, id int64, want string) {
 		}
 	}
 	t.Fatalf("missing device %d", id)
+}
+
+func TestChangeInvalidatesEvidenceUntilRefresh(t *testing.T) {
+	t.Parallel()
+	f := setupOwned(t, true)
+	ctx := t.Context()
+	id := queueBatch(t, f)
+	narrow, err := f.svc.RequestCollection(ctx, 1, f.fabric.ID, fabric.CollectionInput{Mode: fabric.ModeRuntime, RequestKey: "d3ca2f7d-7451-489b-8d71-bb15f9a16864"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"SZX9-LEF02", "SZX9-LEF03"} {
+		f.net.writes[f.leaf[name].IP] = func(string) string { return fabric.LeafConfig(name, gateway, true) }
+	}
+	if got := runBatch(t, f, id); got.Status != fabric.ChangeSucceeded {
+		t.Fatalf("expected write success: %s, %s", got.Status, got.Targets[0].ErrorCode)
+	}
+	first := f.leaf["SZX9-LEF02"]
+	checkCoverage(t, f, f.fabric.ID, first.ID, "missing")
+	checkCoverage(t, f, f.fabric.ID, f.leaf["SZX9-LEF01"].ID, "complete")
+	if err := f.runner.RunCollection(ctx, narrow.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runner.RunRecover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var refresh fabric.Collection
+	if err := f.db.Where("trigger = ? AND mode = ?", fabric.TriggerChange, fabric.ModeAll).Take(&refresh).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runner.RunCollection(ctx, refresh.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkCoverage(t, f, f.fabric.ID, first.ID, "complete")
+	var remaining int64
+	if err := f.db.Table("fabric_refreshes").Where("pending").Count(&remaining).Error; err != nil || remaining != 0 {
+		t.Fatalf("fresh health evidence did not satisfy refresh: %d, %v", remaining, err)
+	}
 }
 
 func TestCollection_AssignmentRoundTrip(t *testing.T) {
@@ -171,7 +209,7 @@ func TestRuntimeFixtures(t *testing.T) {
 
 func TestBatchRejectsReassignedSource(t *testing.T) {
 	t.Parallel()
-	f := setup(t, true)
+	f := setupOwned(t, true)
 	change := queueBatch(t, f)
 	id := f.leaf["SZX9-LEF01"].ID
 	a, err := f.svc.SetMember(t.Context(), 1, id, fabric.MemberInput{Source: fabric.SourceManual, Version: 1})

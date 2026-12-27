@@ -77,6 +77,10 @@ func TestLocateConfiguredCarriers(t *testing.T) {
 	if err != nil || len(rows) != 1 || !rows[0].Conflict || rows[0].VNI != 0 || rows[0].Coverage == "complete" {
 		t.Fatalf("conflicting runtime hidden: %+v/%v", rows, err)
 	}
+	rows, err = f.svc.Locate(ctx, assurance.Query{FabricID: f.fabric.ID, VNI: 10011})
+	if err != nil || len(rows) == 0 || !rows[0].Conflict || rows[0].VNI != 0 || len(rows[0].Observations) != 2 {
+		t.Fatalf("one-sided VNI conflict: %+v/%v", rows, err)
+	}
 }
 
 func TestLocateForwardingPaths(t *testing.T) {

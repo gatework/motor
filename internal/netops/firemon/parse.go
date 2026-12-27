@@ -9,7 +9,7 @@ import (
 
 	fm "github.com/gatework/firemon"
 	"github.com/gatework/firemon/vendors/paloalto"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	"github.com/gatework/motor/internal/netops/device"
 )

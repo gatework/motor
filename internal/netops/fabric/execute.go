@@ -17,8 +17,8 @@ import (
 	sdk "github.com/gatework/fabric"
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/review"
-	"github.com/gatework/netops/change"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/change"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/assurance"
@@ -162,7 +162,7 @@ func (r *Runner) apply(ctx context.Context, tg ChangeTarget) (outcome, string) {
 		return nil
 	})
 	cancel()
-	if o.verified {
+	if o.verified && o.status != ChangeTargetUncertain {
 		o = r.postcheck(ctx, tg, resolved, o)
 		if err != nil {
 			o.status, o.code = ChangeTargetFailed, "source_lease_lost"
@@ -183,7 +183,7 @@ func (r *Runner) postcheck(ctx context.Context, tg ChangeTarget, t access.Target
 	}
 	report := assurance.Report{Result: "not_checked"}
 	if o.runtime == assurance.Pass {
-		report = r.svc.assurance.Review(ctx, t.Device, tg.AssuranceScope.Business, tg.VLAN, o.started, o.observed)
+		report = r.svc.assurance.Review(ctx, t.Device, tg.AssuranceScope.Business, tg.domain(), o.started, o.observed)
 	}
 	o.business = report.Result
 	if o.runtime != assurance.Pass || (o.business != assurance.Pass && o.business != assurance.Skipped) {
@@ -210,7 +210,9 @@ func (r *Runner) write(ctx context.Context, tg ChangeTarget, t access.Target, pl
 		return nil
 	})
 	if err != nil && intent {
-		return outcome{status: ChangeTargetUncertain, code: "close_unconfirmed"}
+		// A lost close acknowledgement changes the disposition, not the
+		// facts already established by configuration and runtime readback.
+		o.status, o.code = ChangeTargetUncertain, "close_unconfirmed"
 	}
 	return o
 }
@@ -325,7 +327,7 @@ func (r *Runner) finishTarget(ctx context.Context, tg ChangeTarget, o outcome, h
 	fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer stop()
 	if o.verified || o.status == ChangeTargetSucceeded || o.status == ChangeTargetUncertain {
-		o = outcome{status: ChangeTargetUncertain, code: "outcome_not_recorded"}
+		o.status, o.code = ChangeTargetUncertain, "outcome_not_recorded"
 		result = access.OutcomeUncertain
 	}
 	releaseErr := r.leases.Release(fallback, tg.DeviceID, holder, result, o.code)
@@ -436,6 +438,22 @@ func (r *Runner) lostTarget(ctx context.Context, tg ChangeTarget) (outcome, erro
 		o.verified, o.runtime, o.business, o.code = true, tg.RuntimeResult, assurance.Unknown, "manual_review_required"
 	} else if tg.Attempted {
 		o.status, result = ChangeTargetUncertain, access.OutcomeUncertain
+		// A worker may lose both terminal writes after logging readback.
+		// Runtime checks only follow a successful SDK configuration verify.
+		// These facts never remove quarantine or permit another send.
+		var checks []Check
+		if err := r.svc.db.WithContext(ctx).Select("phase", "result").
+			Where("change_id = ? AND target_id = ? AND phase IN ?", tg.ChangeID, tg.ID, []string{"runtime", "business"}).
+			Order("id").Find(&checks).Error; err != nil {
+			return o, fmt.Errorf("fabric: recover target checks %d: %w", tg.ID, err)
+		}
+		for _, check := range checks {
+			if check.Phase == "runtime" {
+				o.verified, o.runtime = true, check.Result
+			} else {
+				o.business = check.Result
+			}
+		}
 	}
 	err := r.leases.Release(ctx, tg.DeviceID, changeTargetHolder(tg.ID), result, o.code)
 	if err != nil && !errors.Is(err, access.ErrLeaseLost) {

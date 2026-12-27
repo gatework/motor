@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/gatework/firemon/traffic"
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/set/ipset"
 )
 
 func formatRanges(rs []ipset.Range) []string {

@@ -21,7 +21,7 @@ import (
 	"github.com/gatework/motor/internal/netops/fabric"
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/database/dbtest"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 const gateway = "10.10.0.1/24"
@@ -200,6 +200,17 @@ func setup(t *testing.T, changesEnabled bool) fixture {
 	return f
 }
 
+func setupOwned(t *testing.T, enabled bool) fixture {
+	t.Helper()
+	f := setup(t, enabled)
+	for _, name := range []string{"SZX9-LEF02", "SZX9-LEF03"} {
+		if _, err := f.svc.SetMember(t.Context(), 1, f.leaf[name].ID, fabric.MemberInput{Version: 1, Source: fabric.SourceManual, FabricID: &f.fabric.ID, ExecutionOwner: "motor"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
 func (f fixture) collect(t *testing.T, key string) fabric.CollectionDetail {
 	t.Helper()
 	c, err := f.svc.RequestCollection(t.Context(), 1, f.fabric.ID, fabric.CollectionInput{RequestKey: key, Mode: fabric.ModeConfiguration})
@@ -331,7 +342,7 @@ func TestCollection_StoresEvidenceAndAssesses(t *testing.T) {
 
 func TestChange_Candidates(t *testing.T) {
 	t.Parallel()
-	f := setup(t, false)
+	f := setupOwned(t, false)
 	summary, err := f.svc.Get(t.Context(), f.fabric.ID)
 	if err != nil || summary.Roles["leaf"] != 3 || len(summary.ChangeKinds) != 3 {
 		t.Fatalf("Get(fabric) = %+v, %v", summary, err)
@@ -360,6 +371,47 @@ func TestChange_Candidates(t *testing.T) {
 	}
 }
 
+func TestOwnerRequiredForMotorPlan(t *testing.T) {
+	t.Parallel()
+	f := setup(t, true)
+	f.collect(t, "739e8540-5d29-4604-958a-b4ace9e50cca")
+	got, err := f.svc.ChangeCandidates(t.Context(), f.fabric.ID, f.gatewaySpec("SZX9-LEF02"))
+	if err != nil || len(got.Blocked) != 1 || got.Blocked[0].Reason != "execution_owner_required" || len(got.Ready) != 0 {
+		t.Fatalf("automatic assignment allowed a write: %+v, %v", got, err)
+	}
+}
+
+func TestCloseFailureRetainsReadback(t *testing.T) {
+	t.Parallel()
+	f := setupOwned(t, true)
+	id := queueBatch(t, f)
+	first := f.leaf["SZX9-LEF02"]
+	writes := 0
+	f.net.writes[first.IP] = func(cfg string) string {
+		writes++
+		return strings.Replace(cfg, "  vrf member tenant\n", "  vrf member tenant\n  ip address "+gateway+"\n", 1)
+	}
+	dial := func(ctx context.Context, tgt access.Target, run func(context.Context, fabric.Conversation) error) error {
+		if err := f.net.dial(ctx, tgt, run); err != nil {
+			return err
+		}
+		if tgt.Device.ID == first.ID && writes > 0 {
+			return errors.New("close unconfirmed")
+		}
+		return nil
+	}
+	f.runner = fabric.NewRunner(f.svc, f.leases, dial, slog.New(slog.DiscardHandler))
+	got := runBatch(t, f, id)
+	tg := got.Targets[0]
+	if !tg.Verified || tg.RuntimeResult != assurance.Pass || tg.BusinessResult != "not_checked" ||
+		tg.Status != fabric.ChangeTargetUncertain || tg.ErrorCode != "close_unconfirmed" || got.Status != fabric.ChangeUncertain || got.Targets[1].Attempted || writes != 1 {
+		t.Fatalf("unexpected settlement: %s %s verified=%v runtime=%s business=%s writes=%d", got.Status, tg.ErrorCode, tg.Verified, tg.RuntimeResult, tg.BusinessResult, writes)
+	}
+	if err := f.leases.Acquire(t.Context(), first.ID, "probe", time.Minute); !errors.Is(err, access.ErrQuarantined) {
+		t.Fatalf("uncertain write not quarantined: %v", err)
+	}
+}
+
 func TestChange_Execution(t *testing.T) {
 	t.Parallel()
 	applied := func(c string) string {
@@ -382,7 +434,7 @@ func TestChange_Execution(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			f := setup(t, true)
+			f := setupOwned(t, true)
 			ctx := t.Context()
 			f.collect(t, "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
 			ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
@@ -430,7 +482,7 @@ func TestChange_Execution(t *testing.T) {
 
 func TestChange_LegacyPlanRequiresNewPreview(t *testing.T) {
 	t.Parallel()
-	f := setup(t, true)
+	f := setupOwned(t, true)
 	ctx := t.Context()
 	f.collect(t, "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
 	ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
@@ -518,7 +570,7 @@ func TestCollection_LegacyEvidenceRequiresRecollection(t *testing.T) {
 
 func TestChange_ApprovalExpiresWhileQueued(t *testing.T) {
 	t.Parallel()
-	f := setup(t, true)
+	f := setupOwned(t, true)
 	ctx := t.Context()
 	f.collect(t, "8c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")
 	ch, err := f.svc.CreateChange(ctx, 1, f.fabric.ID, fabric.ChangeInput{
@@ -555,7 +607,7 @@ func TestChange_ApprovalExpiresWhileQueued(t *testing.T) {
 
 func TestChange_RequiresEnabledAndStopsAfterFailure(t *testing.T) {
 	t.Parallel()
-	f := setup(t, false)
+	f := setupOwned(t, false)
 	ctx := t.Context()
 	f.net.configs["10.9.0.3"] = fabric.LeafConfig("SZX9-LEF03", "", true)
 	f.collect(t, "9c1f0f8e-0b6f-4b1e-9d55-2f2b0f1c9a01")

@@ -6,7 +6,7 @@ import (
 	"net/netip"
 
 	finv "github.com/gatework/firemon/inventory"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 )
 
 type inventory struct {

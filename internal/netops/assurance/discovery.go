@@ -30,14 +30,21 @@ func (w discoveryWindow) sample(raw *string) *time.Time {
 	return t
 }
 
-func discover(ctx context.Context, source *device.Netdisco, d device.Device, b Binding, vlan int, now, since time.Time, maxAge time.Duration) Evidence {
+func discover(ctx context.Context, source *device.Netdisco, d device.Device, b Binding, domain Domain, now, since time.Time, maxAge time.Duration) Evidence {
 	e := Evidence{Source: "netdisco", Port: b.Port, Result: Unknown, Reason: "unavailable"}
+	if b.VRF != "" {
+		if domain.VRF != "" && b.VRF != domain.VRF {
+			e.Reason = "vrf_mismatch"
+			return e
+		}
+		domain.VRF = b.VRF
+	}
 	if source == nil || !source.Configured() {
 		e.Reason = "disabled"
 		return e
 	}
 	ip, err := netip.ParseAddr(d.IP)
-	if err != nil || d.IdentityConflict || b.Generation != d.IdentityGeneration || b.DeviceID != d.ID || vlan < 0 || vlan > 4095 {
+	if err != nil || d.IdentityConflict || b.Generation != d.IdentityGeneration || b.DeviceID != d.ID || domain.VLAN < 0 || domain.VLAN > 4094 {
 		e.Reason = "identity_mismatch"
 		return e
 	}
@@ -58,12 +65,17 @@ func discover(ctx context.Context, source *device.Netdisco, d device.Device, b B
 		return e
 	}
 	w := discoveryWindow{source: source, now: now, since: since, maxAge: maxAge}
+	return w.evaluate(e, obs, domain, b.Endpoint)
+}
+
+// evaluate scopes an identity-checked port observation to the reviewed segment.
+func (w discoveryWindow) evaluate(e Evidence, obs netdisco.PortObservation, domain Domain, endpoint string) Evidence {
 	e.ObservedAt = w.sample(obs.Device.LastDiscover)
 	if e.ObservedAt == nil {
 		e.Reason = "discovery_stale"
 		return e
 	}
-	endpoints := w.endpoints(obs, vlan)
+	endpoints := w.endpoints(obs, domain)
 	for value, row := range endpoints {
 		if !row.ambiguous {
 			e.Endpoints = append(e.Endpoints, value)
@@ -74,22 +86,23 @@ func discover(ctx context.Context, source *device.Netdisco, d device.Device, b B
 	if e.Result != Pass {
 		return e
 	}
-	if vlan != 0 {
-		at := w.membership(obs.VLANs, vlan)
+	if domain.VLAN != 0 {
+		at := w.membership(obs.VLANs, domain.VLAN)
 		if at == nil {
 			e.Result, e.Reason = Unknown, "vlan_unconfirmed"
 			return e
 		}
 		e.ObservedAt = earliest(e.ObservedAt, at)
 	}
-	if b.Endpoint != "" {
-		key := endpointKey(b.Endpoint)
+	if endpoint != "" {
+		key := endpointKey(endpoint)
 		row, ok := endpoints[key]
 		if !ok || row.ambiguous {
 			e.Result, e.Reason = Unknown, "endpoint_unconfirmed"
 			return e
 		}
 		e.ObservedAt = earliest(e.ObservedAt, row.at)
+		e.VRF = row.vrf
 	}
 	return e
 }
@@ -167,7 +180,8 @@ type learnedEndpoint struct {
 
 // Keep the whole identity while reducing the observations to an API list.
 // A shared IP in two routing tables cannot prove an unqualified IP binding.
-func (w discoveryWindow) endpoints(obs netdisco.PortObservation, vlan int) map[string]learnedEndpoint {
+func (w discoveryWindow) endpoints(obs netdisco.PortObservation, domain Domain) map[string]learnedEndpoint {
+	vlan := domain.VLAN
 	out := make(map[string]learnedEndpoint)
 	learned := w.sample(obs.Device.LastMACSuck)
 	if learned == nil {
@@ -194,6 +208,9 @@ func (w discoveryWindow) endpoints(obs netdisco.PortObservation, vlan int) map[s
 				ip.ambiguous = true
 			} else {
 				ip.vrf = *binding.VRF
+				if domain.VRF != "" && ip.vrf != domain.VRF {
+					continue
+				}
 			}
 			addEndpoint(out, address, ip)
 		}

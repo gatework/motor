@@ -20,6 +20,7 @@ type Binding struct {
 	Port         string            `json:"port"`
 	NetdiscoPort string            `json:"netdiscoPort"`
 	Endpoint     string            `json:"endpoint,omitempty"`
+	VRF          string            `json:"vrf,omitempty"`
 	HostID       string            `json:"hostId"`
 	Items        map[string]string `json:"items" gorm:"serializer:json;type:jsonb"`
 	Template     string            `json:"template"`
@@ -34,6 +35,7 @@ func (Binding) TableName() string { return "port_bindings" }
 
 // Evidence keeps source time separate from the time the check ran.
 type Evidence struct {
+	VRF        string            `json:"vrf,omitempty"`
 	Source     string            `json:"source"`
 	Port       string            `json:"port"`
 	Result     string            `json:"result"`

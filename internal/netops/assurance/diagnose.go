@@ -57,7 +57,7 @@ func (s *Service) paths(ctx context.Context, q Query) ([]Location, error) {
 	if len(paths) == 0 && q.DeviceID != 0 {
 		paths = append(paths, Location{DeviceID: q.DeviceID, Port: q.Port, Coverage: "missing"})
 	}
-	if q.Endpoint != "" && q.FabricID == 0 && q.VNI == 0 && s.source != nil && s.source.Configured() {
+	if q.Endpoint != "" && q.FabricID == 0 && q.VNI == 0 && q.VLAN == 0 && q.VRF == "" && s.source != nil && s.source.Configured() {
 		sightings, lookupErr := s.sightings(ctx, q.Endpoint)
 		paths = append(paths, sightings...)
 		if lookupErr != nil {
@@ -80,7 +80,7 @@ func (s *Service) enrich(ctx context.Context, row Assessment, l *Location, edit 
 	verified := l.Coverage == "complete" && !l.Conflict && len(l.Missing) == 0
 	if l.Source == "netdisco" {
 		probe := Binding{DeviceID: d.ID, Generation: d.IdentityGeneration, Port: l.Port, NetdiscoPort: l.Port, Endpoint: row.Query.Endpoint}
-		obs := s.discovery(ctx, d, probe, l.VLAN, time.Time{})
+		obs := s.discovery(ctx, d, probe, Domain{VLAN: l.VLAN, VRF: l.VRF}, time.Time{})
 		l.Evidence = append(l.Evidence, obs)
 		if obs.Result != Pass {
 			l.Coverage = "partial"
@@ -106,7 +106,7 @@ func (s *Service) enrich(ctx context.Context, row Assessment, l *Location, edit 
 		if row.Query.Endpoint != "" {
 			probe.Endpoint = row.Query.Endpoint
 		}
-		l.Evidence = append(l.Evidence, s.discovery(ctx, d, probe, l.VLAN, time.Time{}))
+		l.Evidence = append(l.Evidence, s.discovery(ctx, d, probe, Domain{VLAN: l.VLAN, VRF: l.VRF}, time.Time{}))
 	}
 	if b.ready() && b.HostID != "" {
 		l.Evidence = append(l.Evidence, s.monitor(ctx, d, b, time.Time{}))

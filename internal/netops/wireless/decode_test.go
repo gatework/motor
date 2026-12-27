@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gatework/netops/capture"
-	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/v2/budget"
+	"github.com/gatework/netops/v2/capture"
+	"github.com/gatework/netops/v2/failure"
 	"github.com/gatework/wireless/quality"
 	"github.com/gatework/wireless/vendors/h3c"
 
@@ -40,7 +41,7 @@ type fakeSession struct{ outputs map[string]string }
 func (fakeSession) Prompt() string { return "<WLC>" }
 func (fakeSession) Close() error   { return nil }
 
-func (s fakeSession) Collect(_ context.Context, commands []string) (capture.Capture, error) {
+func (s fakeSession) Collect(_ context.Context, commands []string, _ *budget.Budget) (capture.Capture, error) {
 	out := capture.Capture{Prompt: s.Prompt()}
 	for _, cmd := range commands {
 		body, ok := s.outputs[cmd]
@@ -56,7 +57,7 @@ func (s fakeSession) Collect(_ context.Context, commands []string) (capture.Capt
 func snapshotOf(t *testing.T, outputs map[string]string, dims []string) observed {
 	t.Helper()
 	vendor := h3c.New(h3c.Options{})
-	raw, err := (fakeSession{outputs: outputs}).Collect(t.Context(), vendor.CollectCommands(wirelessDimensions(dims)...))
+	raw, err := (fakeSession{outputs: outputs}).Collect(t.Context(), vendor.CollectCommands(wirelessDimensions(dims)...), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

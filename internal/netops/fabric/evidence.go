@@ -9,7 +9,7 @@ import (
 	"time"
 
 	fabricdevice "github.com/gatework/fabric/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/motor/internal/netops/device"
 )
@@ -81,6 +81,8 @@ func (s *Service) observations(ctx context.Context, m model, dims ...string) (ma
 	q := s.db.WithContext(ctx).Table("fabric_observations AS o").Select("o.*").
 		Joins("JOIN fabric_members m ON m.device_id = o.device_id AND m.fabric_id = o.fabric_id AND m.generation = o.member_generation").
 		Joins("JOIN devices d ON d.id = o.device_id AND d.identity_generation = o.identity_generation AND NOT d.identity_conflict").
+		Joins("LEFT JOIN fabric_refreshes r ON r.device_id = o.device_id AND r.fabric_id = o.fabric_id AND r.member_generation = o.member_generation AND r.identity_generation = o.identity_generation").
+		Where("r.invalidated_at IS NULL OR o.observed_at > r.invalidated_at").
 		Joins("JOIN fabric_collections c ON c.id = o.collection_id AND c.fabric_id = o.fabric_id").
 		Joins("JOIN fabric_collections a ON a.id = o.attempt_collection_id AND a.fabric_id = o.fabric_id").
 		Joins("JOIN fabric_collection_targets t ON t.collection_id = c.id AND t.device_id = o.device_id AND t.member_generation = o.member_generation AND t.identity_generation = o.identity_generation").

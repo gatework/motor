@@ -32,11 +32,13 @@ func TestAssuranceUpgrade(t *testing.T) {
 	}
 
 	for pass := range 2 {
-		if _, err = m.UpTo(ctx, 41); err != nil {
+		if _, err = m.UpTo(ctx, 42); err != nil {
 			t.Fatalf("upgrade %d: %v", pass+1, err)
 		}
 		checkLegacyRows(t, db)
 		checkAssuranceUpgrade(t, db)
+		assertMigrationState(t, db, `SELECT execution_owner='unassigned' AND owner_identity_generation=0
+			AND NOT EXISTS (SELECT FROM fabric_refreshes) FROM fabric_members WHERE device_id=101`)
 		if pass == 1 {
 			break
 		}
@@ -46,17 +48,33 @@ func TestAssuranceUpgrade(t *testing.T) {
 			INSERT INTO fabric_checks(change_id,phase,result) VALUES(401,'before','unknown');
 			INSERT INTO device_identity_confirmations(device_id,generation,ip,previous_serial,accepted_serial,confirmed_by,reason)
 				VALUES(101,1,'192.0.2.1','A','B',7,'replacement');
+			UPDATE port_bindings SET endpoint='192.0.2.50',vrf='blue',state='manual' WHERE device_id=101;
+			UPDATE fabric_changes SET review_digest='prior approval' WHERE id=401;
+			UPDATE fabric_members SET source='manual',status='manual',execution_owner='motor',
+				owner_identity_generation=1 WHERE device_id=101;
+			INSERT INTO fabric_refreshes(device_id,fabric_id,member_generation,identity_generation,invalidated_at)
+				SELECT device_id,fabric_id,generation,owner_identity_generation,now()
+				FROM fabric_members WHERE device_id=101;
 			INSERT INTO fabric_observation_attempts(collection_id,device_id,dimension,fabric_id,member_generation,identity_generation,status,observation,observed_at)
 				SELECT 301,device_id,'config',fabric_id,generation,1,'failed','{}',now() FROM fabric_members WHERE device_id=101`).Error; err != nil {
 			t.Fatal(err)
 		}
+		if _, err = m.DownTo(ctx, 41); err != nil {
+			t.Fatal(err)
+		}
+		assertMigrationState(t, db, `SELECT state='pending' AND version=2 AND endpoint='192.0.2.50'
+			FROM port_bindings WHERE device_id=101`)
+		assertMigrationState(t, db, `SELECT review_digest='' FROM fabric_changes WHERE id=401`)
+		assertMigrationState(t, db, `SELECT status='failed' AND attempt_status='failed'
+			FROM fabric_observations WHERE device_id=101 AND dimension='config'`)
 		if _, err = m.DownTo(ctx, 36); err != nil {
 			t.Fatal(err)
 		}
 		checkLegacyRows(t, db)
 		assertMigrationState(t, db, `SELECT to_regclass('port_bindings') IS NULL AND to_regclass('fabric_checks') IS NULL
 			AND to_regclass('assurance_assessments') IS NULL AND to_regclass('device_identity_confirmations') IS NULL
-			AND to_regclass('fabric_observation_attempts') IS NULL AND to_regclass('fabric_member_generation_seq') IS NULL`)
+			AND to_regclass('fabric_observation_attempts') IS NULL AND to_regclass('fabric_member_generation_seq') IS NULL
+			AND to_regclass('fabric_refreshes') IS NULL`)
 	}
 }
 

@@ -7,7 +7,7 @@ import (
 
 	"github.com/gatework/net-connector/driver"
 	"github.com/gatework/net-connector/vendors"
-	"github.com/gatework/netops/device"
+	"github.com/gatework/netops/v2/device"
 )
 
 // unsupportedPlatform matches inventory that a connector profile must not

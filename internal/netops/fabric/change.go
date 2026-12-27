@@ -17,7 +17,7 @@ import (
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
 	"github.com/gatework/motor/internal/platform/task"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // ChangeInput previews a change: the targets must be listed and all
@@ -220,7 +220,15 @@ func verifyDraftPlans(db *gorm.DB, ch Change) error {
 	if ch.ReviewDigest == "" || ch.ReviewDigest != reviewDigest(ch, targets) {
 		return errPlanUnavailable
 	}
-	return verifyStoredPlans(ch, targets)
+	if err := verifyStoredPlans(ch, targets); err != nil {
+		return err
+	}
+	for _, tg := range targets {
+		if err := tg.AssuranceScope.requireOwner(db); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func verifyStoredPlans(ch Change, targets []ChangeTarget) error {
@@ -236,6 +244,12 @@ func verifyStoredPlans(ch Change, targets []ChangeTarget) error {
 		}
 		p, err := decodePlan(tg)
 		if err != nil || !p.Matches(strconv.FormatInt(spec.SourceDeviceID, 10), review.Kind(ch.Kind), sdk.VNI(ch.VNI), sdk.VLAN(tg.VLAN)) {
+			return errPlanUnavailable
+		}
+		scope := tg.AssuranceScope
+		segment := p.Segment()
+		if scope.ExecutionOwner != "motor" || scope.FabricID != ch.FabricID || scope.Target.ID != tg.DeviceID || scope.Source.ID != spec.SourceDeviceID ||
+			scope.VNI != ch.VNI || scope.Region == "" || scope.Region != segment.Region || scope.VRF == "" || scope.VRF != segment.VRF {
 			return errPlanUnavailable
 		}
 		spec.TargetDeviceIDs = append(spec.TargetDeviceIDs, tg.DeviceID)

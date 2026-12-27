@@ -12,7 +12,7 @@ import (
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/net-connector/terminal"
-	netdevice "github.com/gatework/netops/device"
+	netdevice "github.com/gatework/netops/v2/device"
 	sdk "github.com/gatework/wireless"
 	"github.com/gatework/wireless/action"
 	"github.com/gatework/wireless/vendors/h3c"
