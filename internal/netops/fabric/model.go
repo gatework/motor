@@ -74,15 +74,17 @@ const (
 
 // Member is the fabric of one leaf, border or spine.
 type Member struct {
-	Generation  int64        `gorm:"->" json:"generation"`
-	DeviceID    int64        `gorm:"primaryKey"`
-	FabricID    *int64       `json:"fabricId"`
-	Source      MemberSource `json:"source"`
-	Status      MemberStatus `json:"status"`
-	RuleVersion int64        `json:"ruleVersion"`
-	Version     int64        `json:"version"`
-	UpdatedBy   *int64       `json:"-"`
-	UpdatedAt   time.Time    `json:"updatedAt"`
+	ExecutionOwner          string       `json:"execution_owner" gorm:"default:unassigned"`
+	OwnerIdentityGeneration int64        `json:"-"`
+	Generation              int64        `gorm:"->" json:"generation"`
+	DeviceID                int64        `gorm:"primaryKey"`
+	FabricID                *int64       `json:"fabricId"`
+	Source                  MemberSource `json:"source"`
+	Status                  MemberStatus `json:"status"`
+	RuleVersion             int64        `json:"ruleVersion"`
+	Version                 int64        `json:"version"`
+	UpdatedBy               *int64       `json:"-"`
+	UpdatedAt               time.Time    `json:"updatedAt"`
 }
 
 // TableName implements gorm's tabler.

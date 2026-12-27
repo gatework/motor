@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	fabricdevice "github.com/gatework/fabric/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // finishSnapshot runs under the lease release or recovery transaction. The
@@ -44,6 +44,11 @@ func (s *Service) finishSnapshot(tx *gorm.DB, c Collection, tg CollectionTarget,
 		return err
 	}
 	status, issue := snapshotOutcome(snap, dims)
+	if live && c.Mode == ModeAll && sw != nil && sw.Configured() {
+		if err := acknowledgeRefresh(tx, c, tg, sw.Config); err != nil {
+			return err
+		}
+	}
 	out := CollectionTarget{Status: status, ErrorCode: issue, FinishedAt: &now, Capacity: capacityUsages(sw)}
 	if err := tx.Model(&CollectionTarget{}).Where("id = ?", tg.ID).
 		Select("status", "error_code", "finished_at", "capacity").Updates(&out).Error; err != nil {

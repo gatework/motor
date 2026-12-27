@@ -28,15 +28,22 @@ func (r *Report) add(e Evidence) {
 	}
 }
 
+// Domain constrains local learning and routed IP evidence for the same port.
+// Zero values are unqualified discovery only.
+type Domain struct {
+	VLAN int
+	VRF  string
+}
+
 // Check samples once before intent. After a write only unknown observations
 // may be polled. Every successful sample must postdate configuration readback.
-func (s *Service) Check(ctx context.Context, d device.Device, scope Scope, vlan int, since time.Time) Report {
-	return s.Review(ctx, d, scope, vlan, since, since)
+func (s *Service) Check(ctx context.Context, d device.Device, scope Scope, domain Domain, since time.Time) Report {
+	return s.Review(ctx, d, scope, domain, since, since)
 }
 
 // Review looks for severe events from intent onward, even if recovered by
 // readback. Samples must be newer than the completed configuration readback.
-func (s *Service) Review(ctx context.Context, d device.Device, scope Scope, vlan int, started, since time.Time) Report {
+func (s *Service) Review(ctx context.Context, d device.Device, scope Scope, domain Domain, started, since time.Time) Report {
 	if len(scope.Bindings) == 0 {
 		return Report{Result: Skipped}
 	}
@@ -50,7 +57,7 @@ func (s *Service) Review(ctx context.Context, d device.Device, scope Scope, vlan
 		r = Report{Attempts: i}
 		for _, b := range scope.Bindings {
 			if b.NetdiscoPort != "" {
-				r.add(s.discovery(ctx, d, b, vlan, since))
+				r.add(s.discovery(ctx, d, b, domain, since))
 			}
 			if b.HostID != "" {
 				r.add(s.monitorWindow(ctx, d, b, started, since))
@@ -73,11 +80,11 @@ func (s *Service) Review(ctx context.Context, d device.Device, scope Scope, vlan
 	}
 }
 
-func (s *Service) discovery(ctx context.Context, d device.Device, b Binding, vlan int, since time.Time) Evidence {
+func (s *Service) discovery(ctx context.Context, d device.Device, b Binding, domain Domain, since time.Time) Evidence {
 	if s.source == nil || !s.source.Configured() {
 		return Evidence{Source: "netdisco", Port: b.Port, Result: Unknown, Reason: "disabled"}
 	}
-	return discover(ctx, s.source, d, b, vlan, time.Now(), since, s.cfg.MaxAge)
+	return discover(ctx, s.source, d, b, domain, time.Now(), since, s.cfg.MaxAge)
 }
 
 func (s *Service) monitor(ctx context.Context, d device.Device, b Binding, since time.Time) Evidence {

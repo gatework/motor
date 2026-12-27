@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
+### Changed
+
+- Apply migration 42 with the API and workers stopped. Existing Fabric
+  memberships start with `execution_owner` set to `unassigned`. Explicitly
+  assign each Motor target to `motor`, collect fresh evidence, then create
+  and independently approve a new preview. A transfer invalidates approvals
+  even when ownership returns to Motor. See the [upgrade guide](docs/assurance.md).
+- Use Fabric review format 3 and include the reviewed segment in assurance
+  checks. Endpoint queries and port bindings accept a VRF. Overlapping IPs
+  without enough evidence remain ambiguous.
+- Move device sessions to NetOps v2. Verify the selected AP prompt on entry
+  and the controller prompt on exit. Firemon now uses model 20. New snapshots
+  identify their parser as `firemon/model20`. Recollect configurations or
+  reimport archived source, then rebuild plans and obtain fresh approvals.
+
+### Fixed
+
+- Invalidate pre-change evidence when recording write intent. Persist pending
+  refreshes across worker restarts and report observation sources per dimension.
+- Retain verified readback and business results when closing a session fails.
+  Keep the device quarantined until an operator reconciles the uncertain outcome.
+
 ## [0.6.1] - 2026-12-26
 
 - Set the module baseline to Go 1.27.0 and test with the latest Go 1.27 patch release.
@@ -131,7 +155,10 @@ All notable changes to this project are documented here. The format follows
 - Target receipts and device quarantine releases record which operation was
   verified. Partial wireless and fabric observations retain their coverage.
 
-[Unreleased]: https://github.com/gatework/motor/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/gatework/motor/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/gatework/motor/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/gatework/motor/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/gatework/motor/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/gatework/motor/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/gatework/motor/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/gatework/motor/compare/v0.3.0...v0.3.1

@@ -48,7 +48,7 @@ func TestCheckZabbix(t *testing.T) {
 			service := New(nil, nil, client, cfg)
 			b := Binding{Port: "Ethernet1/1", HostID: "1", State: "manual", Items: map[string]string{"in": "11", "out": "12", "status": "13"}}
 			start := time.Now()
-			r := service.Check(t.Context(), device.Device{IP: "192.0.2.1"}, Scope{Bindings: []Binding{b}}, 0, since)
+			r := service.Check(t.Context(), device.Device{IP: "192.0.2.1"}, Scope{Bindings: []Binding{b}}, Domain{}, since)
 			if time.Since(start) > cfg.Timeout+time.Second || r.Attempts != tc.attempts || r.Result != tc.result ||
 				len(r.Evidence) != 1 || r.Evidence[0].Reason != tc.reason {
 				t.Fatalf("unexpected evaluation: %+v", r)
@@ -169,7 +169,7 @@ func TestReviewIncludesFailuresBeforeReadback(t *testing.T) {
 	test := &monitorScenario{mode: "recovered", since: started}
 	s := New(nil, nil, test.client(t), Config{Interval: time.Millisecond, Timeout: time.Second})
 	b := Binding{Port: "Ethernet1/1", HostID: "1", State: "manual", Items: map[string]string{"in": "11", "out": "12", "status": "13"}}
-	r := s.Review(t.Context(), device.Device{IP: "192.0.2.1"}, Scope{Bindings: []Binding{b}}, 0, started, started.Add(time.Second))
+	r := s.Review(t.Context(), device.Device{IP: "192.0.2.1"}, Scope{Bindings: []Binding{b}}, Domain{}, started, started.Add(time.Second))
 	if r.Result != Degraded || r.Attempts != 1 || len(r.Evidence) != 1 || r.Evidence[0].Reason != "severe_alert" {
 		t.Fatalf("lost recovered event during write: %+v", r)
 	}

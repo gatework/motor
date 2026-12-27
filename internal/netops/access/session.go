@@ -15,10 +15,10 @@ import (
 	"github.com/gatework/net-connector/transport/ssh"
 	"github.com/gatework/net-connector/transport/telnet"
 	"github.com/gatework/net-connector/vendors"
-	"github.com/gatework/netops/credential"
-	"github.com/gatework/netops/device"
-	"github.com/gatework/netops/failure"
-	"github.com/gatework/netops/secret"
+	"github.com/gatework/netops/v2/credential"
+	"github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/failure"
+	"github.com/gatework/netops/v2/secret"
 )
 
 // ConnectionConfig contains the resolved transport and terminal limits.

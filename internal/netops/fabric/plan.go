@@ -2,6 +2,7 @@ package fabric
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -9,9 +10,9 @@ import (
 	sdk "github.com/gatework/fabric"
 	fabricdevice "github.com/gatework/fabric/device"
 	"github.com/gatework/fabric/review"
-	"github.com/gatework/netops/change"
-	netdevice "github.com/gatework/netops/device"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/change"
+	netdevice "github.com/gatework/netops/v2/device"
+	"github.com/gatework/netops/v2/evidence"
 
 	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
@@ -220,7 +221,11 @@ func (s *Service) candidate(ctx context.Context, m model, byID map[int64]device.
 		c.Reason = "plan_invalid"
 		return c
 	}
-	p.scope, err = s.freezeTarget(ctx, m, spec, resolved, p.vlan)
+	p.scope, err = s.freezeTarget(ctx, m, spec, resolved, target.Plan.Segment())
+	if errors.Is(err, errOwnerRequired) {
+		c.Reason = "execution_owner_required"
+		return c
+	}
 	if err != nil {
 		c.Reason = "assurance_unavailable"
 		return c

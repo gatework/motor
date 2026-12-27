@@ -24,7 +24,7 @@ import (
 // Locate supplies scoped Fabric evidence to diagnosis. An endpoint is a
 // forwarding observation. A configured carrier alone does not prove traffic.
 func (s *Service) Locate(ctx context.Context, q assurance.Query) ([]assurance.Location, error) {
-	if q.FabricID < 0 || q.DeviceID < 0 || q.VNI < 0 || q.VNI > int(sdk.MaxVNI) || q.CircuitID != 0 {
+	if q.FabricID < 0 || q.DeviceID < 0 || q.VNI < 0 || q.VNI > int(sdk.MaxVNI) || q.VLAN < 0 || q.VLAN > int(sdk.MaxVLAN) || q.CircuitID != 0 {
 		return nil, apperr.ErrInvalid
 	}
 	if q.Endpoint != "" && q.DeviceID == 0 && q.Port == "" {
@@ -65,7 +65,7 @@ func (s *Service) Locate(ctx context.Context, q assurance.Query) ([]assurance.Lo
 }
 
 func (s *Service) locatePaths(ctx context.Context, q assurance.Query) ([]assurance.Location, error) {
-	rows, gaps, err := s.LocateEndpoints(ctx, EndpointFilter{Keyword: q.Endpoint, FabricID: q.FabricID, VNI: q.VNI})
+	rows, gaps, err := s.LocateEndpoints(ctx, EndpointFilter{Keyword: q.Endpoint, FabricID: q.FabricID, VNI: q.VNI, VLAN: q.VLAN, VRF: q.VRF})
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +77,7 @@ func (s *Service) locatePaths(ctx context.Context, q assurance.Query) ([]assuran
 	seen := map[int64]bool{}
 	for _, e := range rows {
 		l := assurance.Location{DeviceID: e.DeviceID, FabricID: e.FabricID, Source: "fabric", Dimension: e.Source,
+			Observations:       e.Observations,
 			IdentityGeneration: e.IdentityGeneration, MemberGeneration: e.MemberGeneration, CollectionID: e.CollectionID,
 			MAC: e.MAC, IP: e.IP, NextHop: e.NextHop, Port: e.Interface, Bundle: e.Bundle, Members: e.Members, Owners: e.Owners,
 			VRF: e.VRF, Coverage: e.Evidence, ObservedAt: &e.ObservedAt, Path: e.Location, Conflict: e.Conflict, Missing: missing[e.DeviceID]}
@@ -114,17 +115,20 @@ func (m model) carriers(d device.Device, q assurance.Query, now time.Time) []ass
 		base.Coverage, base.Missing = "missing", []string{"configuration"}
 		return []assurance.Location{base}
 	}
-	base.Coverage, base.ObservedAt = "complete", &o.ObservedAt
+	refs, oldest := references(m.obs[d.ID], m.fabric, now, fabricdevice.DimConfig, fabricdevice.DimNVEVNIs)
+	base.Coverage, base.ObservedAt, base.Observations = "complete", &oldest, refs
 	if o.CollectionID != nil {
 		base.CollectionID = *o.CollectionID
 	}
 	cfg := sw.Config
 	bundles := configuredBundles(cfg)
 	domains := observation.BridgeDomains(sw)
+	live := liveVLANs(sw, q.VNI)
 	var out []assurance.Location
 	for _, vlan := range slices.Sorted(maps.Keys(cfg.VLANs)) {
 		domain := domains[vlan]
-		if q.VNI > 0 && q.VNI != int(cfg.VLANs[vlan].VNI) {
+		if q.VNI > 0 && q.VNI != int(cfg.VLANs[vlan].VNI) && !live[vlan] ||
+			q.VLAN > 0 && q.VLAN != int(vlan) || q.VRF != "" && q.VRF != domain.VRF && !domain.Conflict {
 			continue
 		}
 		row := base
@@ -140,7 +144,7 @@ func (m model) carriers(d device.Device, q assurance.Query, now time.Time) []ass
 			out = append(out, port)
 		}
 	}
-	if len(out) == 0 && q.Port != "" && q.VNI == 0 {
+	if len(out) == 0 && q.Port != "" && q.VNI == 0 && q.VLAN == 0 && q.VRF == "" {
 		if in, ok := cfg.Interfaces[q.Port]; ok {
 			base.Bundle, base.Members = bundles.bundle(in)
 		} else {
@@ -149,6 +153,24 @@ func (m model) carriers(d device.Device, q assurance.Query, now time.Time) []ass
 		out = append(out, base)
 	}
 	return out
+}
+
+// A competing live VNI must surface a partial result for either claim.
+// Never assign the disputed VNI to a path.
+func liveVLANs(sw *fabricdevice.Switch, vni int) map[sdk.VLAN]bool {
+	if vni == 0 || !sw.Has(fabricdevice.DimNVEVNIs) {
+		return nil
+	}
+	live := make(map[sdk.VLAN]bool)
+	for _, row := range sw.State.NVEVNIs {
+		if row.Layer != "L2" || int(row.VNI) != vni {
+			continue
+		}
+		if vlan, err := sdk.ParseVLAN(row.Domain); err == nil {
+			live[vlan] = true
+		}
+	}
+	return live
 }
 
 // For one port use the aggregate's policy. For a whole segment share the

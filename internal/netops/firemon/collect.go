@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/gatework/net-connector/terminal"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 
 	fm "github.com/gatework/firemon"
 

@@ -14,6 +14,7 @@ import (
 
 	sdk "github.com/gatework/fabric"
 
+	"github.com/gatework/motor/internal/netops/access"
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/motor/internal/platform/database"
 	"github.com/gatework/motor/internal/platform/page"
@@ -84,25 +85,27 @@ type MemberFilter struct {
 
 // MemberView is a candidate device with its membership.
 type MemberView struct {
-	Generation  int64        `json:"generation"`
-	DeviceID    int64        `json:"deviceId"`
-	Name        string       `json:"name"`
-	IP          string       `json:"ip"`
-	Model       string       `json:"model"`
-	Role        string       `json:"role"`
-	FabricID    *int64       `json:"fabricId"`
-	Source      MemberSource `json:"source"`
-	Status      MemberStatus `json:"status"`
-	RuleVersion int64        `json:"ruleVersion"`
-	Version     int64        `json:"version"`
+	ExecutionOwner string       `json:"execution_owner"`
+	Generation     int64        `json:"generation"`
+	DeviceID       int64        `json:"deviceId"`
+	Name           string       `json:"name"`
+	IP             string       `json:"ip"`
+	Model          string       `json:"model"`
+	Role           string       `json:"role"`
+	FabricID       *int64       `json:"fabricId"`
+	Source         MemberSource `json:"source"`
+	Status         MemberStatus `json:"status"`
+	RuleVersion    int64        `json:"ruleVersion"`
+	Version        int64        `json:"version"`
 }
 
 // MemberInput sets a device's membership. Source auto returns the device to
 // the rules; manual pins FabricID, where nil excludes the device.
 type MemberInput struct {
-	Version  int64        `json:"version"`
-	Source   MemberSource `json:"source" binding:"required,oneof=auto manual"`
-	FabricID *int64       `json:"fabricId" binding:"omitempty,gt=0"`
+	ExecutionOwner string       `json:"execution_owner" binding:"omitempty,oneof=unassigned motor cli"`
+	Version        int64        `json:"version"`
+	Source         MemberSource `json:"source" binding:"required,oneof=auto manual"`
+	FabricID       *int64       `json:"fabricId" binding:"omitempty,gt=0"`
 }
 
 // compiledRule is a rule ready to match.
@@ -297,6 +300,17 @@ func (s *Service) SetMember(ctx context.Context, actor, deviceID int64, in Membe
 		return MemberView{}, ErrMemberRole
 	}
 	m := Member{DeviceID: deviceID, Source: in.Source, FabricID: in.FabricID, Status: StatusManual, UpdatedBy: &actor, UpdatedAt: s.now()}
+	m.ExecutionOwner = "unassigned"
+	switch in.ExecutionOwner {
+	case "", "unassigned":
+	case "motor", "cli":
+		if in.Source != SourceManual || in.FabricID == nil || actor <= 0 || d.IdentityConflict || d.IdentityGeneration <= 0 {
+			return MemberView{}, ErrMemberConflict
+		}
+		m.ExecutionOwner, m.OwnerIdentityGeneration = in.ExecutionOwner, d.IdentityGeneration
+	default:
+		return MemberView{}, ErrMemberConflict
+	}
 	if in.Source == SourceAuto {
 		saved, err := s.Rules(ctx)
 		if err != nil {
@@ -320,13 +334,35 @@ func (s *Service) SetMember(ctx context.Context, actor, deviceID int64, in Membe
 }
 
 func (s *Service) writeMember(ctx context.Context, m Member, version int64) error {
-	db := s.db.WithContext(ctx)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Lock in the same order as write intent. Releasing ownership while
+		// a session is active or quarantined would permit two controllers.
+		var current device.Device
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, m.DeviceID).Error; err != nil {
+			return fmt.Errorf("fabric: lock member device: %w", err)
+		}
+		if m.ExecutionOwner != "unassigned" && (current.IdentityConflict || current.IdentityGeneration != m.OwnerIdentityGeneration) {
+			return ErrMemberConflict
+		}
+		var leases int64
+		if err := tx.Model(&access.Lease{}).Where("device_id = ?", m.DeviceID).Count(&leases).Error; err != nil {
+			return fmt.Errorf("fabric: check member lease: %w", err)
+		}
+		if leases != 0 {
+			return ErrMemberConflict
+		}
+		return persistMember(tx, m, version)
+	})
+}
+
+func persistMember(db *gorm.DB, m Member, version int64) error {
 	var res *gorm.DB
 	if version == 0 {
 		m.Version = 1
 		res = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&m)
 	} else {
 		res = db.Model(&Member{}).Where("device_id = ? AND version = ?", m.DeviceID, version).Updates(map[string]any{
+			"execution_owner": m.ExecutionOwner, "owner_identity_generation": m.OwnerIdentityGeneration,
 			"fabric_id": m.FabricID, "source": m.Source, "status": m.Status, "rule_version": m.RuleVersion,
 			"version": gorm.Expr("version + 1"), "updated_by": m.UpdatedBy, "updated_at": m.UpdatedAt,
 		})
@@ -425,8 +461,13 @@ func match(rules []compiledRule, name string) (*int64, MemberStatus, []int64) {
 }
 
 func memberView(d device.Device, m Member) MemberView {
+	owner := m.ExecutionOwner
+	if d.IdentityConflict || m.OwnerIdentityGeneration != d.IdentityGeneration {
+		owner = "unassigned"
+	}
 	return MemberView{
-		DeviceID: d.ID, Name: d.Name, IP: d.IP, Model: d.Model, Role: roleName(d), Generation: m.Generation,
+		ExecutionOwner: owner,
+		DeviceID:       d.ID, Name: d.Name, IP: d.IP, Model: d.Model, Role: roleName(d), Generation: m.Generation,
 		FabricID: m.FabricID, Source: m.Source, Status: m.Status, RuleVersion: m.RuleVersion, Version: m.Version,
 	}
 }

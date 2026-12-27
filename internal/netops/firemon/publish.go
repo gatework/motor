@@ -13,16 +13,19 @@ import (
 	"github.com/gatework/motor/internal/platform/database"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 const insertBatch = 1000
 
-func parserVersion() string { return fmt.Sprintf("firemon/v0.24.0-model%d", fm.ModelVersion) }
+// Firemon versions the configuration shape and fingerprint together. A
+// package release number would misidentify the parser after an SDK update.
+func parserVersion() string { return fmt.Sprintf("firemon/model%d", fm.ModelVersion) }
 
 func (s Snapshot) usesCurrentParser() bool {
-	// The pre-release console used v0.24.0's model 16 with the previous SDK label.
-	return s.ParserVersion == parserVersion() || (fm.ModelVersion == 16 && s.ParserVersion == "firemon/v0.23.0-model16")
+	// The pre-release console used two SDK labels for the same model.
+	return s.ParserVersion == parserVersion() || (fm.ModelVersion == 16 &&
+		(s.ParserVersion == "firemon/v0.23.0-model16" || s.ParserVersion == "firemon/v0.24.0-model16"))
 }
 
 // publication is a configuration to turn into a snapshot.

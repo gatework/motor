@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ type BindingInput struct {
 	Items        map[string]string `json:"items" binding:"max=3"`
 	NetdiscoPort string            `json:"netdiscoPort" binding:"max=160"`
 	Endpoint     string            `json:"endpoint" binding:"max=64"`
+	VRF          string            `json:"vrf" binding:"max=128"`
 }
 
 // Filter selects the bindings to display.
@@ -57,7 +59,12 @@ func (s *Service) Bindings(ctx context.Context, f Filter) (page.Result[Binding],
 // Bind verifies both ownership and interface before accepting a manual selection.
 func (s *Service) Bind(ctx context.Context, actor, id int64, in BindingInput) (Binding, error) {
 	b := Binding{ID: id, DeviceID: in.DeviceID, Generation: in.Generation, Port: canonical(in.Port), Version: in.Version, HostID: in.HostID,
-		Items: in.Items, NetdiscoPort: strings.TrimSpace(in.NetdiscoPort), Endpoint: strings.TrimSpace(in.Endpoint), State: "manual"}
+		Items: in.Items, NetdiscoPort: strings.TrimSpace(in.NetdiscoPort), Endpoint: strings.TrimSpace(in.Endpoint), VRF: strings.TrimSpace(in.VRF), State: "manual"}
+	if b.VRF != "" {
+		if _, err := netip.ParseAddr(endpointKey(b.Endpoint)); err != nil {
+			return Binding{}, apperr.ErrInvalid
+		}
+	}
 	if !b.ready() || b.Port == "" || (b.NetdiscoPort != "" && canonical(b.NetdiscoPort) != b.Port) || (id == 0) != (in.Version == 0) {
 		return Binding{}, apperr.ErrInvalid
 	}
@@ -73,7 +80,7 @@ func (s *Service) Bind(ctx context.Context, actor, id int64, in BindingInput) (B
 	if b.HostID != "" && s.monitor(ctx, d, b, time.Time{}).Result == Unknown {
 		return Binding{}, apperr.ErrInvalid.WithMessage("监控归属或采样无法验证")
 	}
-	if b.NetdiscoPort != "" && s.discovery(ctx, d, b, 0, time.Time{}).Result != Pass {
+	if b.NetdiscoPort != "" && s.discovery(ctx, d, b, Domain{}, time.Time{}).Result != Pass {
 		return Binding{}, apperr.ErrInvalid.WithMessage("端口或端点无法验证")
 	}
 	return s.persist(ctx, actor, b, Location{})
@@ -147,7 +154,7 @@ func (s *Service) persist(ctx context.Context, actor int64, b Binding, loc Locat
 			return database.Affected(tx.Create(&b), apperr.ErrConflict)
 		}
 		res := tx.Model(&Binding{}).Where("id = ? AND version = ?", b.ID, old.Version).
-			Select("generation", "port", "netdisco_port", "endpoint", "host_id", "items", "template", "state", "version", "updated_by", "updated_at").Updates(&b)
+			Select("generation", "port", "netdisco_port", "endpoint", "vrf", "host_id", "items", "template", "state", "version", "updated_by", "updated_at").Updates(&b)
 		return database.Affected(res, apperr.ErrConflict)
 	})
 	return b, err

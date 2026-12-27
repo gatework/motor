@@ -14,7 +14,7 @@ import (
 	finv "github.com/gatework/firemon/inventory"
 
 	"github.com/gatework/motor/internal/netops/device"
-	"github.com/gatework/netops/set/ipset"
+	"github.com/gatework/netops/v2/set/ipset"
 )
 
 func readConfig(t *testing.T, name string) string {

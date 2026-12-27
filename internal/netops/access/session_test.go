@@ -9,12 +9,12 @@ import (
 	"github.com/gatework/motor/internal/netops/device"
 	"github.com/gatework/net-connector/connectortest"
 	"github.com/gatework/net-connector/vendors"
-	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/v2/failure"
 )
 
 func TestScriptLostReplyRetainsTransportWrite(t *testing.T) {
 	t.Parallel()
-	tg := Target{Device: device.Device{IP: "192.0.2.1"}, Profile: "h3c", Config: ConnectionConfig{Credentials: Credentials{Username: "ops", Password: "secret"}, CommandTimeout: time.Second}}
+	tg := Target{Device: device.Device{IP: "192.0.2.1", Name: "sw"}, Profile: "h3c", Config: ConnectionConfig{Credentials: Credentials{Username: "ops", Password: "secret"}, CommandTimeout: time.Second}}
 	tr := connectortest.NewDialer(t, []connectortest.Step{
 		connectortest.Send("\r\n<sw>"), connectortest.Reply("screen-length disable\n", "screen-length disable\r\n<sw>"),
 		connectortest.Reply("system-view\n", "system-view\r\n[sw]"), connectortest.Hangup("vlan 10\n"),
@@ -78,7 +78,7 @@ func TestWriteFailureCode(t *testing.T) {
 func TestRawScriptCannotChangeSharedCandidate(t *testing.T) {
 	t.Parallel()
 	const op = "\r\nadmin@fw(active)> "
-	tg := Target{Device: device.Device{IP: "192.0.2.1"}, Profile: "palo_alto", Config: ConnectionConfig{Credentials: Credentials{Username: "admin", Password: "fixture"}, CommandTimeout: time.Second}}
+	tg := Target{Device: device.Device{IP: "192.0.2.1", Name: "sw"}, Profile: "palo_alto", Config: ConnectionConfig{Credentials: Credentials{Username: "admin", Password: "fixture"}, CommandTimeout: time.Second}}
 	tr := connectortest.NewDialer(t, []connectortest.Step{
 		connectortest.Send(op), connectortest.Reply("set cli pager off\n", op),
 		connectortest.Hangup("exit\n"),

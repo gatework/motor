@@ -73,7 +73,7 @@ func TestDiscover(t *testing.T) {
 			source := discoveryFixture(t, o)
 			d := device.Device{ID: 42, IP: switchIP, Serial: "A", IdentityGeneration: 2}
 			b := Binding{Port: "Ethernet1/2", NetdiscoPort: switchPort, Endpoint: tc.target, DeviceID: d.ID, Generation: 2}
-			e := discover(t.Context(), source, d, b, 100, now, since, 5*time.Minute)
+			e := discover(t.Context(), source, d, b, Domain{VLAN: 100}, now, since, 5*time.Minute)
 			if e.Source != "netdisco" || e.Port != b.Port || e.Result != tc.want || e.Reason != tc.reason {
 				t.Fatalf("evidence = %+v", e)
 			}
@@ -82,6 +82,45 @@ func TestDiscover(t *testing.T) {
 			}
 			if tc.name == "IP" && (e.ObservedAt == nil || !e.ObservedAt.Equal(now.Add(-30*time.Second))) {
 				t.Fatalf("observed at %v", e.ObservedAt)
+			}
+		})
+	}
+}
+
+func TestDiscoveryRequiresReviewedVRF(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 15, 0, 0, 0, time.UTC)
+	stamp := now.Add(-time.Second).Format(time.RFC3339Nano)
+	for _, tc := range []struct {
+		name string
+		vrfs []*string
+		want string
+	}{
+		{"wrong tenant", []*string{new("red")}, Unknown},
+		{"unknown tenant", []*string{nil}, Unknown},
+		{"same address in distinct tenants", []*string{new("red"), new("blue")}, Pass},
+		{"case mismatch", []*string{new("Blue")}, Unknown},
+		{"exact tenant", []*string{new("blue")}, Pass},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			n := netdisco.Node{Switch: switchIP, Port: switchPort, VLAN: "100", MAC: endpointMAC, Active: new(true), TimeLast: &stamp}
+			for _, vrf := range tc.vrfs {
+				n.IPs = append(n.IPs, netdisco.NodeIP{IP: endpointIP, MAC: endpointMAC, Active: new(true), VRF: vrf, TimeLast: &stamp})
+			}
+			obs := netdisco.PortObservation{
+				Device:     netdisco.Device{IP: switchIP, LastDiscover: &stamp, LastMACSuck: &stamp},
+				Port:       netdisco.DevicePort{IP: switchIP, Port: switchPort, Up: new("up"), UpAdmin: new("up")},
+				Properties: &netdisco.DevicePortProperties{IP: switchIP, Port: switchPort},
+				Nodes:      []netdisco.Node{n},
+				VLANs:      []netdisco.DevicePortVLAN{{IP: switchIP, Port: switchPort, VLAN: 100, EgressTag: true, LastDiscover: &stamp}},
+			}
+			source := discoveryFixture(t, obs)
+			d := device.Device{ID: 42, IdentityGeneration: 2, IP: switchIP}
+			b := Binding{DeviceID: 42, Generation: 2, Port: "Ethernet1/2", NetdiscoPort: switchPort, Endpoint: endpointIP}
+			got := discover(t.Context(), source, d, b, Domain{VLAN: 100, VRF: "blue"}, now, now.Add(-time.Minute), time.Minute)
+			if got.Result != tc.want {
+				t.Fatalf("VRF evidence=%+v, want %s", got, tc.want)
 			}
 		})
 	}

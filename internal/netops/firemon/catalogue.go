@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 // CatalogueEvidence belongs to exactly one projected object in one snapshot.

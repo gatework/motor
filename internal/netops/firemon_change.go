@@ -10,7 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/gatework/netops/failure"
+	"github.com/gatework/netops/v2/failure"
 
 	"github.com/gatework/motor/internal/netops/deploy"
 	"github.com/gatework/motor/internal/netops/firemon"

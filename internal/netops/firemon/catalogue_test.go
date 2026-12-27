@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	fm "github.com/gatework/firemon"
-	"github.com/gatework/netops/evidence"
+	"github.com/gatework/netops/v2/evidence"
 )
 
 func TestCataloguePreservesNativeEvidence(t *testing.T) {
@@ -102,7 +102,7 @@ func TestSnapshotParserIdentity(t *testing.T) {
 	t.Parallel()
 	// The early console's label is an alias only for model 16. A newer
 	// SDK must reparse those snapshots, even when the text is unchanged.
-	current := fmt.Sprintf("firemon/v0.24.0-model%d", fm.ModelVersion)
+	current := fmt.Sprintf("firemon/model%d", fm.ModelVersion)
 	if got := parserVersion(); got != current {
 		t.Fatalf("snapshot parser label = %q, want %q", got, current)
 	}
@@ -112,6 +112,8 @@ func TestSnapshotParserIdentity(t *testing.T) {
 		"firemon/v0.24.0-model16": fm.ModelVersion == 16,
 		"firemon/v0.23.0-model15": false,
 		"firemon/v0.23.0-model19": false,
+		"firemon/v0.24.0-model19": false,
+		"firemon/model19":         false,
 		"firemon/unknown-model16": false,
 		"":                        false,
 	} {

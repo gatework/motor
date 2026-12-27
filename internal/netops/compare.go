@@ -6,7 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/gatework/net-connector/profiles"
-	"github.com/gatework/netops/ops"
+	"github.com/gatework/netops/v2/ops"
 
 	"github.com/gatework/motor/internal/platform/apperr"
 	"github.com/gatework/motor/internal/platform/httpx"

@@ -3,7 +3,7 @@ package firemon
 import (
 	fm "github.com/gatework/firemon"
 	"github.com/gatework/firemon/platform"
-	"github.com/gatework/netops/parse"
+	"github.com/gatework/netops/v2/parse"
 )
 
 // vendorOf maps a motor vendor name to firemon's.

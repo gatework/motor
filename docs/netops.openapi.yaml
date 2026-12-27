@@ -647,15 +647,38 @@ paths:
                             type: array
                             items:
                               type: object
-                              required: [deviceId, fabricId, generation, version]
+                              required: [deviceId, fabricId, generation, version, execution_owner]
                               properties:
                                 deviceId: {type: integer}
                                 fabricId: {type: [integer, 'null']}
                                 generation: {type: integer}
                                 version: {type: integer}
+                                execution_owner: {type: string, enum: [motor, cli, unassigned]}
                           count: {type: integer}
                           pageIndex: {type: integer}
                           pageSize: {type: integer}
+        default: {$ref: '#/components/responses/Failure'}
+  /fabrics/members/{deviceId}:
+    put:
+      operationId: setFabricMember
+      description: Requires network:fabric:edit. Only manually pinned members may have an execution owner. Omitting the owner revokes the grant. Reassignment invalidates previous approvals.
+      parameters:
+        - {name: deviceId, in: path, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, source]
+              properties:
+                version: {type: integer, minimum: 0}
+                source: {type: string, enum: [manual, auto]}
+                fabricId: {type: [integer, 'null'], minimum: 1}
+                execution_owner: {type: string, enum: [motor, cli, unassigned], default: unassigned}
+      responses:
+        '200': {description: Member with execution owner and assignment generation}
+        '409': {description: Stale assignment, unresolved identity, active lease or unavailable handoff}
         default: {$ref: '#/components/responses/Failure'}
   /fabrics/collections/{collectionId}:
     get:
@@ -1006,7 +1029,7 @@ components:
         invalid: {type: boolean}
     AssessmentQuery:
       type: object
-      description: Select a device and port, a circuit, an exact IP or MAC with optional fabric and VNI filters, or a fabric and VNI. Omit unused selectors.
+      description: Select a device and port, a circuit, an exact IP or MAC with optional fabric and VNI filters, or a fabric and VNI. Endpoint and segment queries accept VLAN and VRF filters. Omit unused selectors.
       required: [requestKey]
       properties:
         requestKey: {type: string, format: uuid}
@@ -1016,6 +1039,8 @@ components:
         endpoint: {type: string, maxLength: 64}
         fabricId: {type: integer, minimum: 0}
         vni: {type: integer, minimum: 0, maximum: 16777214}
+        vlan: {type: integer, minimum: 0, maximum: 4094}
+        vrf: {type: string, maxLength: 128}
     Assessment:
       type: object
       required: [id, actor, query, status, result, createdAt, updatedAt]
@@ -1036,6 +1061,20 @@ components:
         identityGeneration: {type: integer}
         memberGeneration: {type: integer}
         collectionId: {type: integer}
+        observations:
+          type: array
+          description: Each dimension has an independent source and latest attempt. The top-level collectionId identifies only the primary source.
+          items:
+            type: object
+            required: [dimension, collectionId, observedAt, status, attemptCollectionId, attemptedAt, attemptStatus]
+            properties:
+              dimension: {type: string}
+              collectionId: {type: integer}
+              observedAt: {type: string, format: date-time}
+              status: {type: string}
+              attemptCollectionId: {type: integer}
+              attemptedAt: {type: string, format: date-time}
+              attemptStatus: {type: string}
         source: {type: string}
         path: {type: string}
         vrf: {type: string}
@@ -1059,6 +1098,7 @@ components:
       type: object
       required: [source, port, result]
       properties:
+        vrf: {type: string, description: Routing table of the verified IP endpoint.}
         source: {type: string}
         port: {type: string}
         result: {enum: [pass, unknown, degraded, not_required]}
@@ -1078,6 +1118,7 @@ components:
         port: {type: string, minLength: 1, maxLength: 160}
         netdiscoPort: {type: string, maxLength: 160}
         endpoint: {type: string, maxLength: 64}
+        vrf: {type: string, maxLength: 128, description: Optional exact VRF for an IP endpoint.}
         hostId: {type: string, maxLength: 32}
         items:
           type: object
@@ -1143,8 +1184,10 @@ components:
         port: {type: integer}
     TargetScope:
       type: object
-      required: [fabricId, region, vni, source, target, sourceMember, targetMember, business]
+      required: [fabricId, region, vni, vrf, execution_owner, source, target, sourceMember, targetMember, business]
       properties:
+        execution_owner: {type: string, enum: [motor, ''], description: Empty only on historical documents.}
+        vrf: {type: string}
         fabricId: {type: integer}
         region: {type: string}
         vni: {type: integer}

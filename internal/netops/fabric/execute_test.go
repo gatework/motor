@@ -23,7 +23,7 @@ func TestChange_StopsWhenVerifiedOutcomeCannotBeRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := setup(t, true)
+			f := setupOwned(t, true)
 			ctx := t.Context()
 			first, next := f.leaf["SZX9-LEF02"], f.leaf["SZX9-LEF03"]
 			f.net.configs[next.IP] = fabric.LeafConfig("SZX9-LEF03", "", true)
@@ -84,7 +84,7 @@ func TestChange_StopsWhenVerifiedOutcomeCannotBeRecorded(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got.Status != fabric.ChangeUncertain || got.Targets[0].Status != fabric.ChangeTargetUncertain ||
-				got.Targets[0].Verified || got.Targets[1].Status != fabric.ChangeTargetCancelled ||
+				!got.Targets[0].Verified || got.Targets[0].RuntimeResult != "pass" || got.Targets[1].Status != fabric.ChangeTargetCancelled ||
 				writes[first.IP] != 1 || writes[next.IP] != 0 {
 				t.Fatalf("change = %+v, device writes = %v", got, writes)
 			}

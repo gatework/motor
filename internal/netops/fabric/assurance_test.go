@@ -59,14 +59,22 @@ func runBatch(t *testing.T, f fixture, id int64) fabric.ChangeDetail {
 
 func TestBatchChecksEveryTargetBeforeWriting(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []string{"inventory", "configuration", "source", "binding", "permission", "scope", "transport", "missing_guard"} {
+	for _, tc := range []string{"inventory", "configuration", "source", "binding", "permission", "scope", "transport", "missing_guard", "owner", "returned"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
-			f := setup(t, true)
+			f := setupOwned(t, true)
 			id := queueBatch(t, f)
 			last := f.leaf["SZX9-LEF03"]
 			var err error
 			switch tc {
+			case "owner", "returned":
+				transfer := fabric.MemberInput{Version: 2, Source: fabric.SourceManual, FabricID: &f.fabric.ID, ExecutionOwner: "cli"}
+				var assigned fabric.MemberView
+				assigned, err = f.svc.SetMember(t.Context(), 1, last.ID, transfer)
+				if tc == "returned" && err == nil {
+					transfer.Version, transfer.ExecutionOwner = assigned.Version, "motor"
+					_, err = f.svc.SetMember(t.Context(), 1, last.ID, transfer)
+				}
 			case "inventory":
 				err = f.db.Model(&device.Device{}).Where("id = ?", last.ID).Update("identity_generation", 2).Error
 			case "configuration":
@@ -101,7 +109,7 @@ func TestBusinessFailureStopsVerifiedBatch(t *testing.T) {
 	for _, mode := range []string{"down", "timeout", "runtime", "unrelated", "healthy"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			f := setup(t, true)
+			f := setupOwned(t, true)
 			first := f.leaf["SZX9-LEF02"]
 			var written atomic.Int32
 			port := "Vlan10"
@@ -225,7 +233,7 @@ func reviewMonitor(t *testing.T, ip string, writes *atomic.Int32, mode string) *
 
 func TestWorkerLostAfterConfigurationCheckpoint(t *testing.T) {
 	t.Parallel()
-	f := setup(t, true)
+	f := setupOwned(t, true)
 	id := queueBatch(t, f)
 	now := time.Now().Add(-time.Hour)
 	if err := f.db.Exec("UPDATE fabric_changes SET status='running',started_at=? WHERE id=?", now, id).Error; err != nil {
@@ -249,7 +257,7 @@ func TestJointEndpointReview(t *testing.T) {
 	for _, moved := range []bool{false, true} {
 		t.Run("moved="+strconv.FormatBool(moved), func(t *testing.T) {
 			t.Parallel()
-			f := setup(t, true)
+			f := setupOwned(t, true)
 			first := f.leaf["SZX9-LEF02"]
 			f.net.configs[first.IP] += "interface Ethernet1/1\n  switchport\n  switchport mode access\n  switchport access vlan 10\n"
 			var writes atomic.Int32
