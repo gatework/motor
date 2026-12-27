@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+- Set the module baseline to Go 1.27.0 and test with the latest Go 1.27 patch release.
+
 ## [0.6.0] - 2026-12-26
 
 ### Fixed

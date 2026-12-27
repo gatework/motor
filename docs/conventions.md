@@ -1,6 +1,6 @@
 # Project conventions
 
-These rules add to go-standards v1.2.0. Rule IDs such as `ERR-4` refer to
+These rules add to go-standards v1.3.0. Rule IDs such as `ERR-4` refer to
 that standard.
 
 ## 1. Layout

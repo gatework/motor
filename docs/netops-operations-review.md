@@ -60,4 +60,4 @@
 
 ## Go 工具链跟踪
 
-Motor 声明 Go 1.27.5。当前依赖图中，go-netdisco v0.1.2 声明 Go 1.27.0，构成回到组织基线 Go 1.26.0 的直接约束。维护人应先验证 Netdisco SDK 在 1.26 的兼容性并取得相应正式发行版，再在 Motor 的两条工具链上运行同一套检查。源码和标准库最低版本需随依赖一起验证。[Go 工程规范 v1.2.0](https://github.com/gatework/go-standards/blob/v1.2.0/STANDARD.md)
+Motor 的最低 Go 版本为 1.27.0。CI 使用 1.27.x 的最新补丁版本，通过 `GOWORK=off make check` 验证正式依赖。升级依赖时应复核 go.mod 声明和集成测试结果。
