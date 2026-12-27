@@ -1,4 +1,4 @@
-Follow [go-standards/STANDARD.md v1.2.0](https://github.com/gatework/go-standards/blob/v1.2.0/STANDARD.md); run `make check` before delivery.
+Follow [go-standards/STANDARD.md v1.3.0](https://github.com/gatework/go-standards/blob/v1.3.0/STANDARD.md); run `make check` before delivery.
 
 # motor
 
